@@ -58,6 +58,12 @@ html:not([data-theme='dark']) {
   --priority-high-bg: hsl(8, 84%, 93%);
   --priority-high-text: hsl(8, 74%, 34%);
 
+  --related-accent: hsl(175, 70%, 34%);
+  --related-bg: hsl(175, 58%, 96%);
+  --related-border: hsl(175, 42%, 81%);
+  --related-badge-bg: hsl(175, 58%, 89%);
+  --related-badge-text: hsl(176, 78%, 22%);
+
   --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-sm: 0 2px 6px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.05);
@@ -135,6 +141,12 @@ html:not([data-theme='dark']) {
 
   --priority-high-bg: hsla(8, 82%, 58%, 0.17);
   --priority-high-text: hsl(10, 88%, 76%);
+
+  --related-accent: hsl(174, 68%, 48%);
+  --related-bg: hsla(175, 54%, 42%, 0.11);
+  --related-border: hsla(175, 56%, 50%, 0.3);
+  --related-badge-bg: hsla(175, 62%, 46%, 0.19);
+  --related-badge-text: hsl(173, 78%, 72%);
 
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.36);
@@ -1023,6 +1035,85 @@ textarea {
 
 .note-side-card:hover {
   border-color: var(--border-strong);
+}
+
+.note-side-card-related {
+  background: var(--related-bg);
+  border-color: var(--related-border);
+  border-left: 3px solid var(--related-accent);
+}
+
+.note-side-card-related:hover {
+  border-color: var(--related-accent);
+}
+
+.note-side-related-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 4px;
+  margin-top: 1px;
+  border-top: 1px solid var(--related-border);
+  min-width: 0;
+}
+
+.note-side-related-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--related-badge-bg);
+  color: var(--related-badge-text);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.note-side-source-btn {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--related-badge-text);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  text-align: right;
+}
+
+.note-side-source-btn:hover {
+  text-decoration: underline;
+}
+
+.note-side-related-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 1px;
+  font-size: 10.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--related-badge-text);
+}
+
+.note-side-related-divider::before,
+.note-side-related-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--related-border);
+}
+
+.timeline-count-badge-related {
+  background: var(--related-badge-bg);
+  color: var(--related-badge-text);
 }
 
 .note-side-card.is-done {

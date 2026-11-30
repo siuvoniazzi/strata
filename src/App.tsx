@@ -73,6 +73,7 @@ import {
   loadAiConfig,
   subscribeAiActivity,
 } from './utils/aiProvider';
+import { computeContextRadar } from './utils/contextEngine';
 import {
   buildDailyBriefingNote,
   buildDeterministicDailyBriefing,
@@ -2417,6 +2418,11 @@ export function App() {
     [activeNote, directory.people]
   );
 
+  const activeContextRadar = useMemo(
+    () => computeContextRadar(activeNote, notes, directory),
+    [activeNote, notes, directory]
+  );
+
   const shellClass = [
     'app-shell',
     !sidebarOpen ? 'sidebar-collapsed' : '',
@@ -3429,9 +3435,12 @@ export function App() {
                       >
                         <CheckSquare size={12.5} />
                         <span>Tasks</span>
-                        {activeNoteItems.tasks.length > 0 && (
+                        {activeNoteItems.tasks.length +
+                          activeContextRadar.carryForwardTasks.length >
+                          0 && (
                           <span className="canvas-rail-toggle-count">
-                            {activeNoteItems.tasks.length}
+                            {activeNoteItems.tasks.length +
+                              activeContextRadar.carryForwardTasks.length}
                           </span>
                         )}
                       </button>
@@ -3448,9 +3457,12 @@ export function App() {
                       >
                         <Gavel size={12.5} />
                         <span>Decisions</span>
-                        {activeNoteItems.decisions.length > 0 && (
+                        {activeNoteItems.decisions.length +
+                          activeContextRadar.priorDecisions.length >
+                          0 && (
                           <span className="canvas-rail-toggle-count">
-                            {activeNoteItems.decisions.length}
+                            {activeNoteItems.decisions.length +
+                              activeContextRadar.priorDecisions.length}
                           </span>
                         )}
                       </button>
@@ -3646,6 +3658,8 @@ export function App() {
                     activeNote={activeNote}
                     allNotes={notes}
                     directory={directory}
+                    relatedTasks={activeContextRadar.carryForwardTasks}
+                    relatedDecisions={activeContextRadar.priorDecisions}
                     showTasks={tasksOpen}
                     showDecisions={decisionsOpen}
                     onHideTasks={() => setTasksOpen(false)}

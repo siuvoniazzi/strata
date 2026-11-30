@@ -5,6 +5,7 @@ import {
   Clock,
   Hash,
   History,
+  Link2,
   Loader2,
   MessageSquare,
   Minus,
@@ -379,14 +380,14 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
             className={`radar-tab ${tab === 'tasks' ? 'active' : ''}`}
             onClick={() => handleSelectTab('tasks')}
           >
-            Tasks ({currentItems.tasks.length})
+            Tasks ({currentItems.tasks.length + radar.carryForwardTasks.length})
           </button>
           <button
             type="button"
             className={`radar-tab ${tab === 'decisions' ? 'active' : ''}`}
             onClick={() => handleSelectTab('decisions')}
           >
-            Decisions ({currentItems.decisions.length})
+            Decisions ({currentItems.decisions.length + radar.priorDecisions.length})
           </button>
           <button
             type="button"
@@ -715,54 +716,87 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
 
         {tab === 'tasks' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div className="radar-section-title">Tasks in This Note ({currentItems.tasks.length})</div>
-            {currentItems.tasks.length === 0 ? (
+            <div className="radar-section-title">
+              Tasks ({currentItems.tasks.length + radar.carryForwardTasks.length})
+            </div>
+            {currentItems.tasks.length === 0 && radar.carryForwardTasks.length === 0 ? (
               <div className="note-side-empty">
-                No tasks in this note yet. Type <span className="kbd">/task</span> or{' '}
-                <span className="kbd">- [ ]</span>.
+                No tasks in this note or related notes yet. Type <span className="kbd">/task</span>{' '}
+                or <span className="kbd">- [ ]</span>.
               </div>
             ) : (
-              currentItems.tasks.map((t) => {
-                const inlineMentions = extractInlineMentions(t.text, directory.people);
-                const ownerAlreadyInline = Boolean(
-                  t.owner &&
-                    inlineMentions.some((m) => m.toLowerCase() === t.owner!.toLowerCase())
-                );
-                const metaParts = [
-                  t.owner && !ownerAlreadyInline ? `@${t.owner}` : null,
-                  t.dueDate ? `due ${t.dueDate}` : null,
-                  t.priority ? t.priority : null,
-                ].filter(Boolean);
-                const nextStatus =
-                  TASK_STATUS_CYCLE[
-                    (TASK_STATUS_CYCLE.indexOf(t.status) + 1) % TASK_STATUS_CYCLE.length
-                  ];
-                return (
-                  <div
-                    key={t.id}
-                    className={`note-side-card ${t.status === 'done' ? 'is-done' : ''}`}
-                  >
-                    <div className="note-side-card-row">
-                      <span className="note-side-card-text">{renderInline(t.text)}</span>
-                      {onUpdateActiveTaskStatus ? (
-                        <button
-                          type="button"
-                          className={`status-badge status-${t.status} note-side-status-btn`}
-                          onClick={() => onUpdateActiveTaskStatus(t, nextStatus)}
-                          title={`Status: ${t.status.toUpperCase()} — click to change`}
-                        >
-                          {t.status}
-                        </button>
-                      ) : (
-                        <span className={`status-badge status-${t.status}`}>{t.status}</span>
+              <>
+                {[
+                  ...currentItems.tasks.map((t) => ({ item: t, isRelated: false })),
+                  ...radar.carryForwardTasks.map((t) => ({ item: t, isRelated: true })),
+                ].map(({ item: t, isRelated }, idx, arr) => {
+                  const showDivider =
+                    isRelated && idx > 0 && !arr[idx - 1].isRelated;
+                  const inlineMentions = extractInlineMentions(t.text, directory.people);
+                  const ownerAlreadyInline = Boolean(
+                    t.owner &&
+                      inlineMentions.some((m) => m.toLowerCase() === t.owner!.toLowerCase())
+                  );
+                  const metaParts = [
+                    t.owner && !ownerAlreadyInline ? `@${t.owner}` : null,
+                    t.dueDate ? `due ${t.dueDate}` : null,
+                    t.priority ? t.priority : null,
+                  ].filter(Boolean);
+                  const nextStatus =
+                    TASK_STATUS_CYCLE[
+                      (TASK_STATUS_CYCLE.indexOf(t.status) + 1) % TASK_STATUS_CYCLE.length
+                    ];
+                  return (
+                    <React.Fragment key={`${isRelated ? 'rel-' : ''}${t.id}`}>
+                      {showDivider && (
+                        <div className="note-side-related-divider">
+                          <span>From related notes ({radar.carryForwardTasks.length})</span>
+                        </div>
                       )}
-                    </div>
-                    {metaParts.length > 0 && (
-                      <span className="note-side-card-meta">{metaParts.join(' · ')}</span>
-                    )}
-                  </div>
-                );
-              })
+                      <div
+                        className={`note-side-card ${isRelated ? 'note-side-card-related' : ''} ${
+                          t.status === 'done' ? 'is-done' : ''
+                        }`}
+                      >
+                        <div className="note-side-card-row">
+                          <span className="note-side-card-text">{renderInline(t.text)}</span>
+                          {onUpdateActiveTaskStatus ? (
+                            <button
+                              type="button"
+                              className={`status-badge status-${t.status} note-side-status-btn`}
+                              onClick={() => onUpdateActiveTaskStatus(t, nextStatus)}
+                              title={`Status: ${t.status.toUpperCase()} — click to change`}
+                            >
+                              {t.status}
+                            </button>
+                          ) : (
+                            <span className={`status-badge status-${t.status}`}>{t.status}</span>
+                          )}
+                        </div>
+                        {metaParts.length > 0 && (
+                          <span className="note-side-card-meta">{metaParts.join(' · ')}</span>
+                        )}
+                        {isRelated && (
+                          <div className="note-side-related-footer">
+                            <span className="note-side-related-tag">
+                              <Link2 size={10} />
+                              Related
+                            </span>
+                            <button
+                              type="button"
+                              className="note-side-source-btn"
+                              onClick={() => onOpenNote(t.noteId)}
+                              title={`Open "${t.noteTitle}" (${t.noteDate})`}
+                            >
+                              ↗ {t.noteTitle}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
+              </>
             )}
           </div>
         )}
@@ -770,49 +804,82 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
         {tab === 'decisions' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div className="radar-section-title">
-              Decisions in This Note ({currentItems.decisions.length})
+              Decisions ({currentItems.decisions.length + radar.priorDecisions.length})
             </div>
-            {currentItems.decisions.length === 0 ? (
+            {currentItems.decisions.length === 0 && radar.priorDecisions.length === 0 ? (
               <div className="note-side-empty">
-                No decisions in this note yet. Type <span className="kbd">/decision</span> or click{' '}
-                <strong>Decision</strong>.
+                No decisions in this note or related notes yet. Type{' '}
+                <span className="kbd">/decision</span> or click <strong>Decision</strong>.
               </div>
             ) : (
-              currentItems.decisions.map((d) => {
-                const nextStatus =
-                  DECISION_STATUS_CYCLE[
-                    (DECISION_STATUS_CYCLE.indexOf(d.status) + 1) % DECISION_STATUS_CYCLE.length
-                  ];
-                return (
-                  <div
-                    key={d.id}
-                    className={`note-side-card ${d.status === 'superseded' ? 'is-done' : ''}`}
-                  >
-                    <div className="note-side-card-row">
-                      <span className="note-side-card-text note-side-decision-text">
-                        {renderInline(d.text)}
-                      </span>
-                      {onUpdateActiveDecisionStatus ? (
-                        <button
-                          type="button"
-                          className={`status-badge decision-badge-${d.status} note-side-status-btn`}
-                          onClick={() => onUpdateActiveDecisionStatus(d, nextStatus)}
-                          title={`Decision: ${d.status.toUpperCase()} — click to change`}
-                        >
-                          {d.status}
-                        </button>
-                      ) : (
-                        <span className={`status-badge decision-badge-${d.status}`}>{d.status}</span>
+              <>
+                {[
+                  ...currentItems.decisions.map((d) => ({ item: d, isRelated: false })),
+                  ...radar.priorDecisions.map((d) => ({ item: d, isRelated: true })),
+                ].map(({ item: d, isRelated }, idx, arr) => {
+                  const showDivider =
+                    isRelated && idx > 0 && !arr[idx - 1].isRelated;
+                  const nextStatus =
+                    DECISION_STATUS_CYCLE[
+                      (DECISION_STATUS_CYCLE.indexOf(d.status) + 1) % DECISION_STATUS_CYCLE.length
+                    ];
+                  return (
+                    <React.Fragment key={`${isRelated ? 'rel-' : ''}${d.id}`}>
+                      {showDivider && (
+                        <div className="note-side-related-divider">
+                          <span>From related notes ({radar.priorDecisions.length})</span>
+                        </div>
                       )}
-                    </div>
-                    {d.rationale && (
-                      <span className="note-side-card-rationale">
-                        Rationale: {renderInline(d.rationale)}
-                      </span>
-                    )}
-                  </div>
-                );
-              })
+                      <div
+                        className={`note-side-card ${isRelated ? 'note-side-card-related' : ''} ${
+                          d.status === 'superseded' ? 'is-done' : ''
+                        }`}
+                      >
+                        <div className="note-side-card-row">
+                          <span className="note-side-card-text note-side-decision-text">
+                            {renderInline(d.text)}
+                          </span>
+                          {onUpdateActiveDecisionStatus ? (
+                            <button
+                              type="button"
+                              className={`status-badge decision-badge-${d.status} note-side-status-btn`}
+                              onClick={() => onUpdateActiveDecisionStatus(d, nextStatus)}
+                              title={`Decision: ${d.status.toUpperCase()} — click to change`}
+                            >
+                              {d.status}
+                            </button>
+                          ) : (
+                            <span className={`status-badge decision-badge-${d.status}`}>
+                              {d.status}
+                            </span>
+                          )}
+                        </div>
+                        {d.rationale && (
+                          <span className="note-side-card-rationale">
+                            Rationale: {renderInline(d.rationale)}
+                          </span>
+                        )}
+                        {isRelated && (
+                          <div className="note-side-related-footer">
+                            <span className="note-side-related-tag">
+                              <Link2 size={10} />
+                              Related
+                            </span>
+                            <button
+                              type="button"
+                              className="note-side-source-btn"
+                              onClick={() => onOpenNote(d.noteId)}
+                              title={`Open "${d.noteTitle}" (${d.noteDate})`}
+                            >
+                              ↗ {d.noteTitle}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
+              </>
             )}
           </div>
         )}
