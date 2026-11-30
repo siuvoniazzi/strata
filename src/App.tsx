@@ -40,6 +40,7 @@ import {
   TasksGlobalView,
 } from './components/DirectoryViews';
 import { HybridEditor } from './components/HybridEditor';
+import { NoteTasksDecisionsRail } from './components/NoteTasksDecisionsRail';
 import { type ReportsHubMode, ReportsView } from './components/ReportsView';
 import { SyncModal } from './components/SyncModal';
 import {
@@ -256,13 +257,30 @@ export function App() {
   const [noteListOpen, setNoteListOpen] = useState<boolean>(
     () => initialPrefs.startupLayout !== 'focus'
   );
-  const [radarOpen, setRadarOpen] = useState<boolean>(() => {
+  const [timelineOpen, setTimelineOpen] = useState<boolean>(() => {
     if (initialPrefs.startupLayout === 'focus') return false;
     return typeof window !== 'undefined' ? window.innerWidth > 1180 : true;
   });
+  const [tasksOpen, setTasksOpen] = useState<boolean>(() => {
+    if (initialPrefs.startupLayout === 'focus') return false;
+    return typeof window !== 'undefined' ? window.innerWidth > 1180 : true;
+  });
+  const [decisionsOpen, setDecisionsOpen] = useState<boolean>(() => {
+    if (initialPrefs.startupLayout === 'focus') return false;
+    return typeof window !== 'undefined' ? window.innerWidth > 1180 : true;
+  });
+  const [mobileContextOpen, setMobileContextOpen] = useState<boolean>(false);
   const [mobileNotesPane, setMobileNotesPane] = useState<'list' | 'editor'>('editor');
-  const [radarRequestedTab, setRadarRequestedTab] = useState<'context' | 'ask' | 'outline' | null>(null);
-  const prevPanelsRef = useRef<{ sidebar: boolean; noteList: boolean; radar: boolean } | null>(null);
+  const [radarRequestedTab, setRadarRequestedTab] = useState<
+    'timeline' | 'ask' | 'tasks' | 'decisions' | null
+  >(null);
+  const prevPanelsRef = useRef<{
+    sidebar: boolean;
+    noteList: boolean;
+    timeline: boolean;
+    tasks: boolean;
+    decisions: boolean;
+  } | null>(null);
 
   // Sidebar inline quick-add state
   const [sidebarAddingClient, setSidebarAddingClient] = useState(false);
@@ -382,7 +400,7 @@ export function App() {
       setIsMobile(e.matches);
       if (e.matches) {
         setSidebarOpen(false);
-        setRadarOpen(false);
+        setMobileContextOpen(false);
       }
     };
     mq.addEventListener('change', onChange);
@@ -918,7 +936,7 @@ export function App() {
     setMobileNotesPane('editor');
     if (typeof window !== 'undefined' && window.innerWidth <= 860) {
       setSidebarOpen(false);
-      setRadarOpen(false);
+      setMobileContextOpen(false);
     }
   }, []);
 
@@ -930,7 +948,7 @@ export function App() {
     setMobileNotesPane('list');
     if (typeof window !== 'undefined' && window.innerWidth <= 860) {
       setSidebarOpen(false);
-      setRadarOpen(false);
+      setMobileContextOpen(false);
     }
   }, []);
 
@@ -939,7 +957,7 @@ export function App() {
     setMainView(view);
     if (typeof window !== 'undefined' && window.innerWidth <= 860) {
       setSidebarOpen(false);
-      setRadarOpen(false);
+      setMobileContextOpen(false);
     }
   }, []);
 
@@ -950,22 +968,34 @@ export function App() {
       setMainView('notes');
       setMobileNotesPane('editor');
       if (preferences.focusOnNewNote) {
-        if (sidebarOpen || noteListOpen || radarOpen) {
+        if (sidebarOpen || noteListOpen || timelineOpen || tasksOpen || decisionsOpen) {
           prevPanelsRef.current = {
             sidebar: sidebarOpen,
             noteList: noteListOpen,
-            radar: radarOpen,
+            timeline: timelineOpen,
+            tasks: tasksOpen,
+            decisions: decisionsOpen,
           };
         }
         setSidebarOpen(false);
         setNoteListOpen(false);
-        setRadarOpen(false);
+        setTimelineOpen(false);
+        setTasksOpen(false);
+        setDecisionsOpen(false);
+        setMobileContextOpen(false);
       } else if (typeof window !== 'undefined' && window.innerWidth <= 860) {
         setSidebarOpen(false);
-        setRadarOpen(false);
+        setMobileContextOpen(false);
       }
     },
-    [preferences.focusOnNewNote, sidebarOpen, noteListOpen, radarOpen]
+    [
+      preferences.focusOnNewNote,
+      sidebarOpen,
+      noteListOpen,
+      timelineOpen,
+      tasksOpen,
+      decisionsOpen,
+    ]
   );
 
   // Global keyboard shortcuts: Ctrl/Cmd+K (Command Palette), Alt+N (Instant New Note), Ctrl/Cmd+Z / Shift+Z / Y (Undo/Redo)
@@ -982,7 +1012,7 @@ export function App() {
       clientId: noteFilter.clientId || null,
       projectId: noteFilter.projectId || null,
       labels: noteFilter.label ? [noteFilter.label] : [],
-      participants: noteFilter.personName ? [noteFilter.personName] : [],
+      participants: [],
     });
 
     draftBaselineRef.current = fresh;
@@ -996,43 +1026,66 @@ export function App() {
   const isFocusMode =
     mainView === 'notes' &&
     (isMobile
-      ? mobileNotesPane === 'editor' && !sidebarOpen && !radarOpen
-      : !sidebarOpen && !noteListOpen && !radarOpen);
+      ? mobileNotesPane === 'editor' && !sidebarOpen && !mobileContextOpen
+      : !sidebarOpen && !noteListOpen && !timelineOpen && !tasksOpen && !decisionsOpen);
 
   const handleToggleFocusMode = useCallback(() => {
     const currentlyFocused =
       mainView === 'notes' &&
       (isMobile
-        ? mobileNotesPane === 'editor' && !sidebarOpen && !radarOpen
-        : !sidebarOpen && !noteListOpen && !radarOpen);
+        ? mobileNotesPane === 'editor' && !sidebarOpen && !mobileContextOpen
+        : !sidebarOpen && !noteListOpen && !timelineOpen && !tasksOpen && !decisionsOpen);
 
     if (currentlyFocused) {
       const saved = prevPanelsRef.current;
       if (isMobile) {
         setMobileNotesPane('list');
-      } else if (saved && (saved.sidebar || saved.noteList || saved.radar)) {
+      } else if (
+        saved &&
+        (saved.sidebar || saved.noteList || saved.timeline || saved.tasks || saved.decisions)
+      ) {
         setSidebarOpen(saved.sidebar);
         setNoteListOpen(saved.noteList);
-        setRadarOpen(saved.radar);
+        setTimelineOpen(saved.timeline);
+        setTasksOpen(saved.tasks);
+        setDecisionsOpen(saved.decisions);
       } else {
+        const wideDesktop = typeof window !== 'undefined' ? window.innerWidth > 1180 : true;
         setSidebarOpen(true);
         setNoteListOpen(true);
-        setRadarOpen(typeof window !== 'undefined' ? window.innerWidth > 1180 : true);
+        setTimelineOpen(wideDesktop);
+        setTasksOpen(wideDesktop);
+        setDecisionsOpen(wideDesktop);
       }
       prevPanelsRef.current = null;
     } else {
       prevPanelsRef.current = {
         sidebar: sidebarOpen,
         noteList: noteListOpen,
-        radar: radarOpen,
+        timeline: timelineOpen,
+        tasks: tasksOpen,
+        decisions: decisionsOpen,
       };
       setMainView('notes');
       setMobileNotesPane('editor');
       setSidebarOpen(false);
       setNoteListOpen(false);
-      setRadarOpen(false);
+      setTimelineOpen(false);
+      setTasksOpen(false);
+      setDecisionsOpen(false);
+      setMobileContextOpen(false);
     }
-  }, [isMobile, mainView, mobileNotesPane, sidebarOpen, noteListOpen, radarOpen]);
+  }, [
+    isMobile,
+    mainView,
+    mobileNotesPane,
+    mobileContextOpen,
+    sidebarOpen,
+    noteListOpen,
+    timelineOpen,
+    tasksOpen,
+    decisionsOpen,
+  ]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1936,6 +1989,21 @@ export function App() {
     [notes, commitNoteToStateAndDisk, pushWorkspaceHistory]
   );
 
+  const handleUpdateActiveTaskStatus = useCallback(
+    (task: ParsedTask, nextStatus: TaskStatus) => {
+      if (task.noteId !== activeNote.id) {
+        handleUpdateRemoteTaskStatus(task, nextStatus);
+        return;
+      }
+      const nextBody = updateTaskInBody(activeNote.body, task.lineIndex, { status: nextStatus });
+      handleUpdateNote(
+        { ...activeNote, body: nextBody, updatedAt: new Date().toISOString() },
+        { label: `Task status → ${nextStatus}`, coalesceKey: null }
+      );
+    },
+    [activeNote, handleUpdateNote, handleUpdateRemoteTaskStatus]
+  );
+
   const handleDeleteRemoteTask = useCallback(
     (task: ParsedTask) => {
       const target = notes.find((n) => n.id === task.noteId);
@@ -1956,6 +2024,23 @@ export function App() {
       commitNoteToStateAndDisk({ ...target, body: nextBody, updatedAt: new Date().toISOString() });
     },
     [notes, commitNoteToStateAndDisk, pushWorkspaceHistory]
+  );
+
+  const handleUpdateActiveDecisionStatus = useCallback(
+    (decision: ParsedDecision, nextStatus: DecisionStatus) => {
+      if (decision.noteId !== activeNote.id) {
+        handleUpdateRemoteDecisionStatus(decision, nextStatus);
+        return;
+      }
+      const nextBody = updateDecisionInBody(activeNote.body, decision.lineIndex, {
+        status: nextStatus,
+      });
+      handleUpdateNote(
+        { ...activeNote, body: nextBody, updatedAt: new Date().toISOString() },
+        { label: `Decision status → ${nextStatus}`, coalesceKey: null }
+      );
+    },
+    [activeNote, handleUpdateNote, handleUpdateRemoteDecisionStatus]
   );
 
   const handleDeleteRemoteDecision = useCallback(
@@ -2327,10 +2412,14 @@ export function App() {
     }
   };
 
+  const activeNoteItems = useMemo(
+    () => parseNoteItems(activeNote, directory.people),
+    [activeNote, directory.people]
+  );
+
   const shellClass = [
     'app-shell',
     !sidebarOpen ? 'sidebar-collapsed' : '',
-    mainView !== 'notes' || !radarOpen ? 'radar-collapsed' : '',
     isFocusMode ? 'focus-mode' : '',
     overlayStack.length > 0 ? 'has-workspace-overlay' : '',
   ]
@@ -2372,12 +2461,12 @@ export function App() {
         />
       )}
       {/* Mobile Slide-Over Drawer Backdrop */}
-      {isMobile && (sidebarOpen || (mainView === 'notes' && radarOpen)) && (
+      {isMobile && (sidebarOpen || (mainView === 'notes' && mobileContextOpen)) && (
         <div
           className="mobile-drawer-backdrop no-print"
           onClick={() => {
             setSidebarOpen(false);
-            setRadarOpen(false);
+            setMobileContextOpen(false);
           }}
         />
       )}
@@ -3062,7 +3151,7 @@ export function App() {
                   type="button"
                   className="btn btn-icon btn-ghost"
                   onClick={() => {
-                    setRadarOpen(false);
+                    setMobileContextOpen(false);
                     setSidebarOpen((v) => !v);
                   }}
                   title="Spaces, Clients & Sync"
@@ -3129,13 +3218,13 @@ export function App() {
                 {mainView === 'notes' && mobileNotesPane === 'editor' && (
                   <button
                     type="button"
-                    className={`btn btn-icon ${radarOpen ? 'btn-soft' : 'btn-ghost'}`}
+                    className={`btn btn-icon ${mobileContextOpen ? 'btn-soft' : 'btn-ghost'}`}
                     onClick={() => {
                       setSidebarOpen(false);
-                      setRadarOpen((v) => !v);
+                      setMobileContextOpen((v) => !v);
                     }}
-                    title="Timeline"
-                    aria-label="Toggle Timeline"
+                    title="Timeline, Tasks & Decisions"
+                    aria-label="Toggle Timeline, Tasks and Decisions"
                   >
                     <History size={16} />
                   </button>
@@ -3308,14 +3397,64 @@ export function App() {
                       <span className="kbd">Alt+Z</span>
                     </button>
 
-                    <button
-                      type="button"
-                      className={`btn btn-xs ${radarOpen ? 'btn-soft' : ''}`}
-                      onClick={() => setRadarOpen((v) => !v)}
-                      title="Toggle Related Notes Timeline"
+                    <div
+                      className="canvas-rail-toggles"
+                      role="group"
+                      aria-label="Note Side Panels"
                     >
-                      <History size={13} /> Timeline
-                    </button>
+                      <button
+                        type="button"
+                        className={`canvas-rail-toggle ${timelineOpen ? 'active' : ''}`}
+                        aria-pressed={timelineOpen}
+                        onClick={() => setTimelineOpen((v) => !v)}
+                        title={
+                          timelineOpen
+                            ? 'Minimize / hide Timeline'
+                            : 'Show Timeline on left of note'
+                        }
+                      >
+                        <History size={12.5} />
+                        <span>Timeline</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`canvas-rail-toggle ${tasksOpen ? 'active' : ''}`}
+                        aria-pressed={tasksOpen}
+                        onClick={() => setTasksOpen((v) => !v)}
+                        title={
+                          tasksOpen
+                            ? 'Minimize / hide Tasks'
+                            : 'Show Tasks on right of note'
+                        }
+                      >
+                        <CheckSquare size={12.5} />
+                        <span>Tasks</span>
+                        {activeNoteItems.tasks.length > 0 && (
+                          <span className="canvas-rail-toggle-count">
+                            {activeNoteItems.tasks.length}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className={`canvas-rail-toggle ${decisionsOpen ? 'active' : ''}`}
+                        aria-pressed={decisionsOpen}
+                        onClick={() => setDecisionsOpen((v) => !v)}
+                        title={
+                          decisionsOpen
+                            ? 'Minimize / hide Decisions'
+                            : 'Show Decisions on right of note'
+                        }
+                      >
+                        <Gavel size={12.5} />
+                        <span>Decisions</span>
+                        {activeNoteItems.decisions.length > 0 && (
+                          <span className="canvas-rail-toggle-count">
+                            {activeNoteItems.decisions.length}
+                          </span>
+                        )}
+                      </button>
+                    </div>
                   </>
                 )}
               </div>
@@ -3467,6 +3606,63 @@ export function App() {
               allNotes={notes}
               directory={directory}
               allWorkspaceLabels={allWorkspaceLabels}
+              leftRail={
+                !isMobile && timelineOpen ? (
+                  <ContextTimeline
+                    variant="rail"
+                    activeNote={activeNote}
+                    allNotes={notes}
+                    directory={directory}
+                    aiConfig={aiConfig}
+                    requestedTab={radarRequestedTab}
+                    onClearRequestedTab={() => setRadarRequestedTab(null)}
+                    onInsertIntoActiveNote={(snippet) => {
+                      const base = activeNote.body.trimEnd();
+                      handleUpdateNote(
+                        {
+                          ...activeNote,
+                          body: base ? `${base}\n\n${snippet}` : snippet,
+                          updatedAt: new Date().toISOString(),
+                        },
+                        { label: 'Insert citation', coalesceKey: null }
+                      );
+                    }}
+                    onOpenNote={(nId) => {
+                      if (nId !== activeNote.id) {
+                        openOverlay({ kind: 'note', noteId: nId });
+                      }
+                    }}
+                    onOpenNoteByTitle={handlePeekOrCreateNoteByTitle}
+                    onSelectPerson={(pName) => openOverlay({ kind: 'report', person: pName })}
+                    onSelectLabel={(lbl) => openOverlay({ kind: 'report', label: lbl })}
+                    onToggleRemoteTaskStatus={handleUpdateRemoteTaskStatus}
+                    onCollapse={() => setTimelineOpen(false)}
+                  />
+                ) : undefined
+              }
+              rightRail={
+                !isMobile && (tasksOpen || decisionsOpen) ? (
+                  <NoteTasksDecisionsRail
+                    activeNote={activeNote}
+                    allNotes={notes}
+                    directory={directory}
+                    showTasks={tasksOpen}
+                    showDecisions={decisionsOpen}
+                    onHideTasks={() => setTasksOpen(false)}
+                    onHideDecisions={() => setDecisionsOpen(false)}
+                    onUpdateTaskStatus={handleUpdateActiveTaskStatus}
+                    onUpdateDecisionStatus={handleUpdateActiveDecisionStatus}
+                    onOpenNote={(nId) => {
+                      if (nId !== activeNote.id) {
+                        openOverlay({ kind: 'note', noteId: nId });
+                      }
+                    }}
+                    onOpenNoteByTitle={handlePeekOrCreateNoteByTitle}
+                    onSelectPerson={(pName) => openOverlay({ kind: 'report', person: pName })}
+                    onSelectLabel={(lbl) => openOverlay({ kind: 'report', label: lbl })}
+                  />
+                ) : undefined
+              }
               onUpdateNote={handleUpdateNote}
               onDeleteNote={handleDeleteNote}
               onAddClient={handleAddClient}
@@ -3477,8 +3673,12 @@ export function App() {
               onNavigateOrCreateNoteByTitle={handlePeekOrCreateNoteByTitle}
               onOpenAiStructure={() => setShowAiStructure(true)}
               onOpenQuickAsk={() => {
-                setSidebarOpen(false);
-                setRadarOpen(true);
+                if (isMobile) {
+                  setSidebarOpen(false);
+                  setMobileContextOpen(true);
+                } else {
+                  setTimelineOpen(true);
+                }
                 setRadarRequestedTab('ask');
                 setTimeout(() => {
                   document.getElementById('radar-ask-input')?.focus();
@@ -3640,7 +3840,7 @@ export function App() {
           className={`mobile-nav-item ${mainView === 'notes' ? 'active' : ''}`}
           onClick={() => {
             setSidebarOpen(false);
-            setRadarOpen(false);
+            setMobileContextOpen(false);
             if (mainView === 'notes') {
               setMobileNotesPane((p) => (p === 'editor' ? 'list' : 'editor'));
             } else {
@@ -3711,9 +3911,10 @@ export function App() {
         </button>
       </nav>
 
-      {/* Right Sidebar: Live Related Notes Timeline */}
-      {mainView === 'notes' && radarOpen && (
+      {/* Mobile Slide-Over Drawer: Timeline, Tasks, Decisions & Ask */}
+      {isMobile && mainView === 'notes' && mobileContextOpen && (
         <ContextTimeline
+          variant="drawer"
           activeNote={activeNote}
           allNotes={notes}
           directory={directory}
@@ -3730,7 +3931,7 @@ export function App() {
               },
               { label: 'Insert citation', coalesceKey: null }
             );
-            if (isMobile) setRadarOpen(false);
+            setMobileContextOpen(false);
           }}
           onOpenNote={(nId) => {
             if (nId !== activeNote.id) {
@@ -3741,7 +3942,9 @@ export function App() {
           onSelectPerson={(pName) => openOverlay({ kind: 'report', person: pName })}
           onSelectLabel={(lbl) => openOverlay({ kind: 'report', label: lbl })}
           onToggleRemoteTaskStatus={handleUpdateRemoteTaskStatus}
-          onCollapse={() => setRadarOpen(false)}
+          onUpdateActiveTaskStatus={handleUpdateActiveTaskStatus}
+          onUpdateActiveDecisionStatus={handleUpdateActiveDecisionStatus}
+          onCollapse={() => setMobileContextOpen(false)}
         />
       )}
 
@@ -3909,22 +4112,30 @@ export function App() {
             setPreferences(nextPrefs);
             if (layoutChanged) {
               if (nextPrefs.startupLayout === 'focus') {
-                if (sidebarOpen || noteListOpen || radarOpen) {
+                if (sidebarOpen || noteListOpen || timelineOpen || tasksOpen || decisionsOpen) {
                   prevPanelsRef.current = {
                     sidebar: sidebarOpen,
                     noteList: noteListOpen,
-                    radar: radarOpen,
+                    timeline: timelineOpen,
+                    tasks: tasksOpen,
+                    decisions: decisionsOpen,
                   };
                 }
                 setMainView('notes');
                 setMobileNotesPane('editor');
                 setSidebarOpen(false);
                 setNoteListOpen(false);
-                setRadarOpen(false);
+                setTimelineOpen(false);
+                setTasksOpen(false);
+                setDecisionsOpen(false);
+                setMobileContextOpen(false);
               } else {
+                const wideDesktop = typeof window !== 'undefined' ? window.innerWidth > 1180 : true;
                 setSidebarOpen(typeof window !== 'undefined' ? window.innerWidth > 860 : true);
                 setNoteListOpen(true);
-                setRadarOpen(typeof window !== 'undefined' ? window.innerWidth > 1180 : true);
+                setTimelineOpen(wideDesktop);
+                setTasksOpen(wideDesktop);
+                setDecisionsOpen(wideDesktop);
               }
             }
           }}

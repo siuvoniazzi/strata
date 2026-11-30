@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AtSign,
   Bold,
   Calendar,
   CheckSquare,
@@ -44,6 +45,7 @@ import type {
 import {
   computeNoteFilePath,
   detectUnlinkedPeopleInText,
+  extractInlineMentions,
   folderSegment,
   formatPersonMention,
   getAllNoteLabels,
@@ -91,6 +93,8 @@ interface HybridEditorProps {
   allNotes: Note[];
   directory: WorkspaceDirectory;
   allWorkspaceLabels: string[];
+  leftRail?: React.ReactNode;
+  rightRail?: React.ReactNode;
   onUpdateNote: (updated: Note, meta?: NoteEditMeta) => void;
   onDeleteNote: (noteId: string) => void;
   onAddClient: (name: string, domain?: string, options?: { recordHistory?: boolean }) => string;
@@ -786,6 +790,8 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
   allNotes,
   directory,
   allWorkspaceLabels,
+  leftRail,
+  rightRail,
   onUpdateNote,
   onDeleteNote,
   onAddClient,
@@ -875,6 +881,18 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
   );
 
   const combinedLabels = useMemo(() => getAllNoteLabels(note), [note]);
+
+  const mentionedPeople = useMemo(
+    () => extractInlineMentions(`${note.title}\n${note.body}`, directory.people),
+    [note.title, note.body, directory.people]
+  );
+
+  const totalUniquePeopleCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of note.participants) set.add(p.trim().toLowerCase());
+    for (const m of mentionedPeople) set.add(m.trim().toLowerCase());
+    return set.size;
+  }, [note.participants, mentionedPeople]);
 
   const unlinkedPeople = useMemo(
     () => detectUnlinkedPeopleInText(note.body, directory.people),
@@ -4129,19 +4147,35 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
         </div>
       </div>
 
-      {/* Continuous Word-Like Document Sheet */}
-      <div
-        className={`word-page-sheet ${isDragOverPage ? 'drag-over-image' : ''}`}
-        onDragOver={handleSheetDragOver}
-        onDragLeave={handleSheetDragLeave}
-        onDrop={handleSheetDrop}
-        onClick={(e) => {
-          if (e.target === e.currentTarget && docRef.current && !rawMode) {
-            docRef.current.focus();
-            placeCaretAtEnd(docRef.current);
-          }
-        }}
-      >
+      {/* 3-Column Note Canvas below Ribbon: [Timeline?] [Note Sheet] [Tasks & Decisions?] */}
+      <div className="editor-canvas-container">
+        <div
+          className={[
+            'editor-canvas-layout',
+            leftRail ? 'has-left-rail' : '',
+            rightRail ? 'has-right-rail' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
+        >
+          {leftRail && (
+            <div className="canvas-rail canvas-rail-left no-print">{leftRail}</div>
+          )}
+
+          <div className="editor-center-scroll">
+            {/* Continuous Word-Like Document Sheet */}
+            <div
+              className={`word-page-sheet ${isDragOverPage ? 'drag-over-image' : ''}`}
+              onDragOver={handleSheetDragOver}
+              onDragLeave={handleSheetDragLeave}
+              onDrop={handleSheetDrop}
+              onClick={(e) => {
+                if (e.target === e.currentTarget && docRef.current && !rawMode) {
+                  docRef.current.focus();
+                  placeCaretAtEnd(docRef.current);
+                }
+              }}
+            >
         {/* Document Title */}
         <h1 style={{ margin: 0 }}>
           <input
@@ -4218,7 +4252,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
             ) : (
               <span>Inbox</span>
             )}
-            {note.participants.length > 0 && <span>· @{note.participants.length}</span>}
+            {totalUniquePeopleCount > 0 && <span>· @{totalUniquePeopleCount}</span>}
             {combinedLabels.length > 0 && <span>· #{combinedLabels.length}</span>}
           </span>
           <span style={{ fontWeight: 600, color: 'var(--accent-text)', flexShrink: 0 }}>
@@ -4347,69 +4381,97 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
             </div>
           </div>
 
-          <div className="meta-row">
-            <span className="meta-label" title="Meeting attendees">
+          <div className="meta-row meta-row-people">
+            <span className="meta-label" title="Meeting attendees (manual add only)">
               <UserPlus size={13} /> Participants
             </span>
-            <div className="meta-value">
-              {note.participants.map((pName) => (
-                <span key={pName} className="pill pill-person" onClick={() => onNavigatePerson(pName)}>
-                  @{pName}
-                  <button
-                    type="button"
-                    className="pill-remove"
-                    title="Remove participant"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      patchNote(
-                        { participants: note.participants.filter((x) => x !== pName) },
-                        { label: 'Remove participant', coalesceKey: null }
-                      );
-                    }}
-                  >
-                    <X size={11} />
-                  </button>
+            <div className="meta-people-split">
+              <div className="meta-value meta-participants-group">
+                {note.participants.map((pName) => (
+                  <span key={pName} className="pill pill-person" onClick={() => onNavigatePerson(pName)}>
+                    @{pName}
+                    <button
+                      type="button"
+                      className="pill-remove"
+                      title="Remove participant"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        patchNote(
+                          { participants: note.participants.filter((x) => x !== pName) },
+                          { label: 'Remove participant', coalesceKey: null }
+                        );
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </span>
+                ))}
+                <input
+                  type="text"
+                  list="people-datalist"
+                  className="inline-add-input"
+                  placeholder="+ Add participant…"
+                  value={participantInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const nativeEvent = e.nativeEvent as InputEvent | Event;
+                    const inputType = 'inputType' in nativeEvent ? nativeEvent.inputType : undefined;
+                    const isDatalistSelection =
+                      inputType === 'insertReplacementText' || inputType === undefined || inputType === '';
+                    if (
+                      isDatalistSelection &&
+                      directory.people.some((p) => !note.participants.includes(p.name) && p.name === val)
+                    ) {
+                      e.target.value = '';
+                      handleAddParticipant(val);
+                      return;
+                    }
+                    setParticipantInput(val);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ',') {
+                      e.preventDefault();
+                      handleAddParticipant(e.currentTarget.value);
+                    }
+                  }}
+                  onBlur={(e) => {
+                    if (e.currentTarget.value.trim()) handleAddParticipant(e.currentTarget.value);
+                  }}
+                />
+                <datalist id="people-datalist">
+                  {directory.people
+                    .filter((p) => !note.participants.includes(p.name))
+                    .map((p) => (
+                      <option key={p.id} value={p.name} />
+                    ))}
+                </datalist>
+              </div>
+
+              <div
+                className="meta-mentioned-group"
+                title="Automatically collected from @mentions in this note"
+              >
+                <span className="meta-label meta-mentioned-label">
+                  <AtSign size={12} /> Mentioned
                 </span>
-              ))}
-              <input
-                type="text"
-                list="people-datalist"
-                className="inline-add-input"
-                placeholder="+ Add participant…"
-                value={participantInput}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  const nativeEvent = e.nativeEvent as InputEvent | Event;
-                  const inputType = 'inputType' in nativeEvent ? nativeEvent.inputType : undefined;
-                  const isDatalistSelection =
-                    inputType === 'insertReplacementText' || inputType === undefined || inputType === '';
-                  if (
-                    isDatalistSelection &&
-                    directory.people.some((p) => !note.participants.includes(p.name) && p.name === val)
-                  ) {
-                    e.target.value = '';
-                    handleAddParticipant(val);
-                    return;
-                  }
-                  setParticipantInput(val);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ',') {
-                    e.preventDefault();
-                    handleAddParticipant(e.currentTarget.value);
-                  }
-                }}
-                onBlur={(e) => {
-                  if (e.currentTarget.value.trim()) handleAddParticipant(e.currentTarget.value);
-                }}
-              />
-              <datalist id="people-datalist">
-                {directory.people
-                  .filter((p) => !note.participants.includes(p.name))
-                  .map((p) => (
-                    <option key={p.id} value={p.name} />
-                  ))}
-              </datalist>
+                <div className="meta-value meta-mentioned-pills">
+                  {mentionedPeople.length === 0 ? (
+                    <span className="meta-mentioned-empty">—</span>
+                  ) : (
+                    mentionedPeople.map((pName) => (
+                      <button
+                        key={pName}
+                        type="button"
+                        className="pill pill-person pill-mentioned"
+                        onClick={() => onNavigatePerson(pName)}
+                        title={`View @${pName} notes`}
+                      >
+                        @{pName}
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
             </div>
           </div>
 
@@ -4689,15 +4751,22 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
           />
         )}
 
-        {/* Subtle Page Footer */}
-        <div className="word-page-footer no-print">
-          <span>
-            <FolderKanban size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} />
-            {computeNoteFilePath(note, directory)}
-          </span>
-          <span>
-            {parsedItems.decisions.length} decision(s) · {parsedItems.tasks.length} task(s)
-          </span>
+              {/* Subtle Page Footer */}
+              <div className="word-page-footer no-print">
+                <span>
+                  <FolderKanban size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} />
+                  {computeNoteFilePath(note, directory)}
+                </span>
+                <span>
+                  {parsedItems.decisions.length} decision(s) · {parsedItems.tasks.length} task(s)
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {rightRail && (
+            <div className="canvas-rail canvas-rail-right no-print">{rightRail}</div>
+          )}
         </div>
       </div>
 

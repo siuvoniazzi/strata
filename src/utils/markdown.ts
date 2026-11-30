@@ -115,22 +115,31 @@ export function extractWikiLinkTitles(text: string): string[] {
  * Extracts @[Full Name] and @SingleName mentions from text.
  */
 export function extractInlineMentions(text: string, knownPeople: Person[] = []): string[] {
-  const found = new Set<string>();
+  const byLower = new Map<string, string>();
+  const addMention = (raw: string) => {
+    const resolved = resolveKnownPersonName(raw, knownPeople);
+    if (!resolved) return;
+    const key = resolved.toLowerCase();
+    if (!byLower.has(key)) {
+      byLower.set(key, resolved);
+    }
+  };
+
   // 1. Bracketed @[Full Name]
   const bracketRegex = /@\[([^\]]+)\]/g;
   let m: RegExpExecArray | null;
   while ((m = bracketRegex.exec(text)) !== null) {
     const name = m[1].trim();
-    if (name) found.add(resolveKnownPersonName(name, knownPeople));
+    if (name) addMention(name);
   }
 
   // 2. Unbracketed @First Last (if matching a known person) or @SingleWord
   const stripped = text.replace(/@\[[^\]]+\]/g, ' ');
   for (const person of knownPeople) {
     const escaped = person.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const personAtRegex = new RegExp(`(?:^|\\s)@${escaped}(?=$|[\\s,.;:!?)] )`, 'iu');
+    const personAtRegex = new RegExp(`(?:^|[\\s(])@${escaped}(?=$|[\\s,.;:!?)])`, 'iu');
     if (personAtRegex.test(stripped)) {
-      found.add(person.name);
+      addMention(person.name);
     }
   }
 
@@ -139,15 +148,17 @@ export function extractInlineMentions(text: string, knownPeople: Person[] = []):
     const token = m[1];
     const resolved = resolveKnownPersonName(token, knownPeople);
     // Avoid duplicating first-name token if full name already matched
-    const alreadyCovered = Array.from(found).some(
-      (existing) => existing.toLowerCase() === resolved.toLowerCase() || existing.toLowerCase().startsWith(token.toLowerCase() + ' ')
+    const alreadyCovered = Array.from(byLower.keys()).some(
+      (existingLower) =>
+        existingLower === resolved.toLowerCase() ||
+        existingLower.startsWith(token.toLowerCase() + ' ')
     );
     if (!alreadyCovered) {
-      found.add(resolved);
+      addMention(resolved);
     }
   }
 
-  return Array.from(found);
+  return Array.from(byLower.values());
 }
 
 export function resolveKnownPersonName(input: string, knownPeople: Person[]): string {

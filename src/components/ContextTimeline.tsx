@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
+  ArrowLeft,
   Clock,
   Hash,
   History,
   Loader2,
   MessageSquare,
+  Minus,
   PanelRightClose,
   Send,
   Sparkles,
@@ -14,7 +16,9 @@ import {
 import type {
   AiConfig,
   AiPrivacyReport,
+  DecisionStatus,
   Note,
+  ParsedDecision,
   ParsedTask,
   RelatedNoteMatch,
   TaskStatus,
@@ -35,12 +39,16 @@ import { AiPrivacyInlineControls, AiPrivacyPromptDrawer } from './AiPrivacyBadge
 import { RichInlineText } from './RichInlineText';
 import { RichMarkdown } from './RichMarkdown';
 
+const TASK_STATUS_CYCLE: TaskStatus[] = ['todo', 'doing', 'waiting', 'done'];
+const DECISION_STATUS_CYCLE: DecisionStatus[] = ['agreed', 'proposed', 'superseded'];
+
 interface ContextTimelineProps {
   activeNote: Note;
   allNotes: Note[];
   directory: WorkspaceDirectory;
   aiConfig: AiConfig;
-  requestedTab?: 'context' | 'ask' | 'outline' | null;
+  variant?: 'rail' | 'drawer';
+  requestedTab?: 'timeline' | 'ask' | 'tasks' | 'decisions' | null;
   onClearRequestedTab?: () => void;
   onInsertIntoActiveNote: (markdownSnippet: string) => void;
   onOpenNote: (noteId: string) => void;
@@ -48,6 +56,8 @@ interface ContextTimelineProps {
   onSelectPerson?: (personName: string) => void;
   onSelectLabel?: (label: string) => void;
   onToggleRemoteTaskStatus?: (task: ParsedTask, nextStatus: TaskStatus) => void;
+  onUpdateActiveTaskStatus?: (task: ParsedTask, nextStatus: TaskStatus) => void;
+  onUpdateActiveDecisionStatus?: (decision: ParsedDecision, nextStatus: DecisionStatus) => void;
   onCollapse: () => void;
 }
 
@@ -160,6 +170,7 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
   allNotes,
   directory,
   aiConfig,
+  variant = 'rail',
   requestedTab,
   onClearRequestedTab,
   onInsertIntoActiveNote,
@@ -167,16 +178,20 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
   onOpenNoteByTitle,
   onSelectPerson,
   onSelectLabel,
+  onUpdateActiveTaskStatus,
+  onUpdateActiveDecisionStatus,
   onCollapse,
 }) => {
-  const [localTab, setLocalTab] = useState<'timeline' | 'ask' | 'outline'>('timeline');
-  const tab = requestedTab
-    ? requestedTab === 'context'
-      ? 'timeline'
-      : requestedTab
-    : localTab;
+  const [localTab, setLocalTab] = useState<'timeline' | 'ask' | 'tasks' | 'decisions'>('timeline');
+  const effectiveTab = requestedTab ?? localTab;
+  const tab =
+    variant === 'rail'
+      ? effectiveTab === 'ask'
+        ? 'ask'
+        : 'timeline'
+      : effectiveTab;
 
-  const handleSelectTab = (next: 'timeline' | 'ask' | 'outline') => {
+  const handleSelectTab = (next: 'timeline' | 'ask' | 'tasks' | 'decisions') => {
     onClearRequestedTab?.();
     setLocalTab(next);
   };
@@ -288,49 +303,100 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
     await executeAsk(askQuery);
   };
 
+  const isDrawer = variant === 'drawer';
+
   return (
-    <aside className="context-radar context-timeline" aria-label="Related Notes Timeline">
-      <div className="radar-header">
-        <span className="radar-title">
-          <History size={15} />
-          Timeline
-          {timelineEntries.length > 0 && (
-            <span className="timeline-count-badge">{timelineEntries.length}</span>
+    <aside
+      className={
+        isDrawer
+          ? 'context-radar context-timeline'
+          : 'context-timeline-rail note-side-panel'
+      }
+      aria-label="Related Notes Timeline"
+    >
+      <div className={isDrawer ? 'radar-header' : 'note-side-panel-header'}>
+        <span className={isDrawer ? 'radar-title' : 'note-side-panel-title'}>
+          {!isDrawer && tab === 'ask' ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost note-side-min-btn"
+                title="Back to Timeline"
+                aria-label="Back to Timeline"
+                onClick={() => handleSelectTab('timeline')}
+              >
+                <ArrowLeft size={14} />
+              </button>
+              <MessageSquare size={14} />
+              <span>Ask &amp; Pull</span>
+            </>
+          ) : (
+            <>
+              <History size={14} />
+              <span>Timeline</span>
+              {timelineEntries.length > 0 && (
+                <span className="timeline-count-badge">{timelineEntries.length}</span>
+              )}
+            </>
           )}
         </span>
-        <button
-          type="button"
-          className="btn btn-icon btn-ghost"
-          title="Hide Timeline"
-          onClick={onCollapse}
-        >
-          <PanelRightClose size={15} />
-        </button>
+
+        <div className="note-side-header-actions">
+          {!isDrawer && (
+            <button
+              type="button"
+              className={`btn btn-icon note-side-min-btn ${tab === 'ask' ? 'btn-soft' : 'btn-ghost'}`}
+              title={tab === 'ask' ? 'Back to Timeline' : 'Ask across workspace & pull citations'}
+              aria-label={tab === 'ask' ? 'Back to Timeline' : 'Ask & Pull'}
+              onClick={() => handleSelectTab(tab === 'ask' ? 'timeline' : 'ask')}
+            >
+              <MessageSquare size={13} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-icon btn-ghost note-side-min-btn"
+            title={isDrawer ? 'Close panel' : 'Minimize / hide Timeline'}
+            aria-label={isDrawer ? 'Close panel' : 'Hide Timeline'}
+            onClick={onCollapse}
+          >
+            {isDrawer ? <PanelRightClose size={15} /> : <Minus size={14} />}
+          </button>
+        </div>
       </div>
 
-      <div className="radar-tabs">
-        <button
-          type="button"
-          className={`radar-tab ${tab === 'timeline' ? 'active' : ''}`}
-          onClick={() => handleSelectTab('timeline')}
-        >
-          Timeline ({timelineEntries.length})
-        </button>
-        <button
-          type="button"
-          className={`radar-tab ${tab === 'ask' ? 'active' : ''}`}
-          onClick={() => handleSelectTab('ask')}
-        >
-          Ask / Pull
-        </button>
-        <button
-          type="button"
-          className={`radar-tab ${tab === 'outline' ? 'active' : ''}`}
-          onClick={() => handleSelectTab('outline')}
-        >
-          In Note ({currentItems.tasks.length + currentItems.decisions.length})
-        </button>
-      </div>
+      {isDrawer && (
+        <div className="radar-tabs radar-tabs-four">
+          <button
+            type="button"
+            className={`radar-tab ${tab === 'timeline' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('timeline')}
+          >
+            Timeline ({timelineEntries.length})
+          </button>
+          <button
+            type="button"
+            className={`radar-tab ${tab === 'tasks' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('tasks')}
+          >
+            Tasks ({currentItems.tasks.length})
+          </button>
+          <button
+            type="button"
+            className={`radar-tab ${tab === 'decisions' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('decisions')}
+          >
+            Decisions ({currentItems.decisions.length})
+          </button>
+          <button
+            type="button"
+            className={`radar-tab ${tab === 'ask' ? 'active' : ''}`}
+            onClick={() => handleSelectTab('ask')}
+          >
+            Ask
+          </button>
+        </div>
+      )}
 
       <div className="radar-scroll timeline-scroll">
         {tab === 'timeline' && (
@@ -647,69 +713,107 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
           </div>
         )}
 
-        {tab === 'outline' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div>
-              <div className="radar-section-title">Decisions in This Note ({currentItems.decisions.length})</div>
-              {currentItems.decisions.length === 0 ? (
-                <div className="radar-card" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  No decisions recorded yet. Type <span className="kbd">/decision</span> or click{' '}
-                  <strong>+ Decision</strong>.
-                </div>
-              ) : (
-                currentItems.decisions.map((d) => (
-                  <div key={d.id} className="radar-card" style={{ marginBottom: 6 }}>
-                    <span className={`status-badge decision-badge-${d.status}`} style={{ alignSelf: 'flex-start' }}>
-                      {d.status}
-                    </span>
-                    <span style={{ fontSize: 12.5, fontWeight: 500, lineHeight: 1.45 }}>
-                      {renderInline(d.text)}
-                    </span>
+        {tab === 'tasks' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="radar-section-title">Tasks in This Note ({currentItems.tasks.length})</div>
+            {currentItems.tasks.length === 0 ? (
+              <div className="note-side-empty">
+                No tasks in this note yet. Type <span className="kbd">/task</span> or{' '}
+                <span className="kbd">- [ ]</span>.
+              </div>
+            ) : (
+              currentItems.tasks.map((t) => {
+                const inlineMentions = extractInlineMentions(t.text, directory.people);
+                const ownerAlreadyInline = Boolean(
+                  t.owner &&
+                    inlineMentions.some((m) => m.toLowerCase() === t.owner!.toLowerCase())
+                );
+                const metaParts = [
+                  t.owner && !ownerAlreadyInline ? `@${t.owner}` : null,
+                  t.dueDate ? `due ${t.dueDate}` : null,
+                  t.priority ? t.priority : null,
+                ].filter(Boolean);
+                const nextStatus =
+                  TASK_STATUS_CYCLE[
+                    (TASK_STATUS_CYCLE.indexOf(t.status) + 1) % TASK_STATUS_CYCLE.length
+                  ];
+                return (
+                  <div
+                    key={t.id}
+                    className={`note-side-card ${t.status === 'done' ? 'is-done' : ''}`}
+                  >
+                    <div className="note-side-card-row">
+                      <span className="note-side-card-text">{renderInline(t.text)}</span>
+                      {onUpdateActiveTaskStatus ? (
+                        <button
+                          type="button"
+                          className={`status-badge status-${t.status} note-side-status-btn`}
+                          onClick={() => onUpdateActiveTaskStatus(t, nextStatus)}
+                          title={`Status: ${t.status.toUpperCase()} — click to change`}
+                        >
+                          {t.status}
+                        </button>
+                      ) : (
+                        <span className={`status-badge status-${t.status}`}>{t.status}</span>
+                      )}
+                    </div>
+                    {metaParts.length > 0 && (
+                      <span className="note-side-card-meta">{metaParts.join(' · ')}</span>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+
+        {tab === 'decisions' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div className="radar-section-title">
+              Decisions in This Note ({currentItems.decisions.length})
+            </div>
+            {currentItems.decisions.length === 0 ? (
+              <div className="note-side-empty">
+                No decisions in this note yet. Type <span className="kbd">/decision</span> or click{' '}
+                <strong>Decision</strong>.
+              </div>
+            ) : (
+              currentItems.decisions.map((d) => {
+                const nextStatus =
+                  DECISION_STATUS_CYCLE[
+                    (DECISION_STATUS_CYCLE.indexOf(d.status) + 1) % DECISION_STATUS_CYCLE.length
+                  ];
+                return (
+                  <div
+                    key={d.id}
+                    className={`note-side-card ${d.status === 'superseded' ? 'is-done' : ''}`}
+                  >
+                    <div className="note-side-card-row">
+                      <span className="note-side-card-text note-side-decision-text">
+                        {renderInline(d.text)}
+                      </span>
+                      {onUpdateActiveDecisionStatus ? (
+                        <button
+                          type="button"
+                          className={`status-badge decision-badge-${d.status} note-side-status-btn`}
+                          onClick={() => onUpdateActiveDecisionStatus(d, nextStatus)}
+                          title={`Decision: ${d.status.toUpperCase()} — click to change`}
+                        >
+                          {d.status}
+                        </button>
+                      ) : (
+                        <span className={`status-badge decision-badge-${d.status}`}>{d.status}</span>
+                      )}
+                    </div>
                     {d.rationale && (
-                      <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                      <span className="note-side-card-rationale">
                         Rationale: {renderInline(d.rationale)}
                       </span>
                     )}
                   </div>
-                ))
-              )}
-            </div>
-
-            <div>
-              <div className="radar-section-title">Tasks in This Note ({currentItems.tasks.length})</div>
-              {currentItems.tasks.length === 0 ? (
-                <div className="radar-card" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  No tasks recorded yet. Type <span className="kbd">/task</span> or <span className="kbd">- [ ]</span>.
-                </div>
-              ) : (
-                currentItems.tasks.map((t) => {
-                  const inlineMentions = extractInlineMentions(t.text, directory.people);
-                  const ownerAlreadyInline = Boolean(
-                    t.owner &&
-                      inlineMentions.some((m) => m.toLowerCase() === t.owner!.toLowerCase())
-                  );
-                  const showMetaRow = Boolean((t.owner && !ownerAlreadyInline) || t.dueDate);
-                  return (
-                    <div key={t.id} className="radar-card" style={{ marginBottom: 6 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, alignItems: 'flex-start' }}>
-                        <span style={{ fontSize: 12.5, lineHeight: 1.45 }}>{renderInline(t.text)}</span>
-                        <span className={`status-badge status-${t.status}`}>{t.status}</span>
-                      </div>
-                      {showMetaRow && (
-                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          {[
-                            t.owner && !ownerAlreadyInline ? `@${t.owner}` : null,
-                            t.dueDate ? `due ${t.dueDate}` : null,
-                          ]
-                            .filter(Boolean)
-                            .join(' · ')}
-                        </span>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
+                );
+              })
+            )}
           </div>
         )}
       </div>

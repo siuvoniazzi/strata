@@ -122,9 +122,7 @@ export const AiStructureModal: React.FC<AiStructureModalProps> = ({
       scope: applyMetadata ? proposal.suggestedScope : note.scope,
       clientId: applyMetadata ? proposal.suggestedClientId : note.clientId,
       projectId: applyMetadata ? proposal.suggestedProjectId : note.projectId,
-      participants: applyMetadata
-        ? Array.from(new Set([...note.participants, ...proposal.suggestedParticipants]))
-        : note.participants,
+      participants: note.participants,
       labels: applyMetadata
         ? Array.from(new Set([...note.labels, ...proposal.suggestedLabels]))
         : note.labels,
@@ -228,7 +226,7 @@ export const AiStructureModal: React.FC<AiStructureModalProps> = ({
                     checked={applyMetadata}
                     onChange={(e) => setApplyMetadata(e.target.checked)}
                   />
-                  Apply inferred Header Metadata (Title, Client/Project, Participants, #Labels)
+                  Apply inferred Header Metadata (Title, Client/Project, #Labels)
                 </label>
               </div>
 
@@ -250,7 +248,7 @@ export const AiStructureModal: React.FC<AiStructureModalProps> = ({
                     {suggestedProjectName ? ` → ${suggestedProjectName}` : ''}
                   </span>
                   <span>
-                    <strong>Participants:</strong>{' '}
+                    <strong>Mentioned:</strong>{' '}
                     {proposal.suggestedParticipants.length > 0
                       ? proposal.suggestedParticipants.map((p) => `@${p}`).join(', ')
                       : 'None detected'}
