@@ -27,7 +27,9 @@ import {
   matchTaskLine,
   normalizeLabel,
   normalizeStructuredMarkdown,
+  parseNoteItems,
   serializeTaskLine,
+  stripMarkdownFormatting,
 } from './markdown';
 
 const AI_CONFIG_KEY = 'strata.aiConfig.v1';
@@ -777,4 +779,400 @@ export async function generateExecutiveBriefWithAiOrFallback(params: {
       return { markdown: fallback, usedProvider: 'Local Structured Synthesizer (Fallback)' };
     }
   });
+}
+
+const TIMELINE_SUMMARY_CACHE_KEY = 'strata.timelineNoteSummaries.v1';
+const TIMELINE_SUMMARY_CACHE_MAX_ENTRIES = 250;
+
+export interface TimelineNoteSummary {
+  summary: string;
+  source: 'ai' | 'local';
+  provider: string;
+}
+
+interface CachedTimelineSummaryEntry extends TimelineNoteSummary {
+  signature: string;
+  updatedAt: number;
+}
+
+let timelineSummaryCacheMem: Record<string, CachedTimelineSummaryEntry> | null = null;
+const inFlightTimelineSummaries = new Map<string, Promise<TimelineNoteSummary>>();
+
+export function isExternalAiConfigured(config: AiConfig): boolean {
+  return config.provider !== 'local' && Boolean(config.apiKey.trim());
+}
+
+function hashStringFnv1a(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function computeTimelineSummarySignature(note: Note, config: AiConfig): string {
+  const language = getEffectiveAiLanguage(config);
+  const engineKey = isExternalAiConfigured(config)
+    ? `${config.provider}:${config.azureDeployment || config.model || ''}`
+    : 'local';
+  const contentHash = hashStringFnv1a(`${note.title.trim()}\n${note.body.trim()}`);
+  return `${engineKey}|${language}|${contentHash}`;
+}
+
+function loadTimelineSummaryCache(): Record<string, CachedTimelineSummaryEntry> {
+  if (timelineSummaryCacheMem) return timelineSummaryCacheMem;
+  try {
+    const raw = localStorage.getItem(TIMELINE_SUMMARY_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Record<string, CachedTimelineSummaryEntry>;
+      if (parsed && typeof parsed === 'object') {
+        timelineSummaryCacheMem = parsed;
+        return timelineSummaryCacheMem;
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  timelineSummaryCacheMem = {};
+  return timelineSummaryCacheMem;
+}
+
+function persistTimelineSummaryCache(): void {
+  const cache = loadTimelineSummaryCache();
+  const keys = Object.keys(cache);
+  if (keys.length > TIMELINE_SUMMARY_CACHE_MAX_ENTRIES) {
+    keys
+      .sort((a, b) => (cache[b]?.updatedAt || 0) - (cache[a]?.updatedAt || 0))
+      .slice(TIMELINE_SUMMARY_CACHE_MAX_ENTRIES)
+      .forEach((oldKey) => {
+        delete cache[oldKey];
+      });
+  }
+  try {
+    localStorage.setItem(TIMELINE_SUMMARY_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore storage quota or sandbox errors
+  }
+}
+
+export function getCachedTimelineSummary(
+  note: Note,
+  config: AiConfig
+): TimelineNoteSummary | null {
+  const cache = loadTimelineSummaryCache();
+  const entry = cache[note.id];
+  if (!entry) return null;
+  const sig = computeTimelineSummarySignature(note, config);
+  if (entry.signature !== sig) return null;
+  return {
+    summary: entry.summary,
+    source: entry.source,
+    provider: entry.provider,
+  };
+}
+
+export function clearCachedTimelineSummaries(noteIds: string[]): void {
+  if (noteIds.length === 0) return;
+  const cache = loadTimelineSummaryCache();
+  let changed = false;
+  for (const id of noteIds) {
+    if (cache[id]) {
+      delete cache[id];
+      changed = true;
+    }
+  }
+  if (changed) {
+    persistTimelineSummaryCache();
+  }
+}
+
+function truncateAtWordBoundary(text: string, maxLen: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen - 1);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const cut = lastSpace >= Math.floor(maxLen * 0.6) ? sliced.slice(0, lastSpace) : sliced;
+  return `${cut.replace(/[,;:\-–—]+$/, '').trim()}…`;
+}
+
+function cleanProseForSummary(raw: string): string {
+  return stripMarkdownFormatting(
+    raw
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, '')
+      .replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:|assets\/|\.?\.?\/)[^)]+\)/gi, '$1')
+      .replace(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g, '$1')
+      .replace(/@\[([^\]]+)\]/g, '@$1')
+      .replace(/\bdue:\d{4}-\d{2}-\d{2}\b/gi, '')
+      .replace(/(?:^|\s)!(?:high|medium|med|low)\b/gi, '')
+  )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function ensureSentenceEnding(text: string): string {
+  const t = text.trim();
+  if (!t) return '';
+  return /[.!?…]$/.test(t) ? t : `${t}.`;
+}
+
+/**
+ * Instant, deterministic short summary for a referenced note on the Timeline (zero-network fallback).
+ */
+export function buildLocalTimelineSummary(
+  note: Note,
+  directory: WorkspaceDirectory
+): string {
+  const body = (note.body || '').trim();
+  if (!body) return '';
+
+  const parsed = parseNoteItems(note, directory.people);
+  const discussionLines: string[] = [];
+
+  for (const rawLine of body.replace(/\r\n?/g, '\n').split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/^(?:---+|\*\*\*+|___+)$/.test(trimmed)) continue;
+    if (/^#{1,6}\s+/.test(trimmed)) continue;
+    if (/^!\[[^\]]*\]\([^)]+\)$/.test(trimmed)) continue;
+    if (matchTaskLine(trimmed) || matchDecisionLine(trimmed)) continue;
+    if (/^>\s*(?:Rationale|Begründung|Reason)\s*:/i.test(trimmed)) continue;
+
+    const stripped = cleanProseForSummary(
+      trimmed.replace(/^(?:[-*+•>]+|\d+[.)])\s+/, '')
+    );
+    if (stripped.length >= 10) {
+      discussionLines.push(stripped);
+    }
+  }
+
+  const parts: string[] = [];
+  if (discussionLines.length > 0) {
+    parts.push(ensureSentenceEnding(truncateAtWordBoundary(discussionLines[0], 118)));
+    if (
+      parts[0].length < 85 &&
+      discussionLines.length > 1 &&
+      parsed.decisions.length === 0
+    ) {
+      parts.push(ensureSentenceEnding(truncateAtWordBoundary(discussionLines[1], 80)));
+    }
+  }
+
+  const activeDecisions = parsed.decisions.filter((d) => d.status !== 'superseded');
+  if (activeDecisions.length > 0) {
+    const topDec = cleanProseForSummary(activeDecisions[0].text);
+    if (topDec) {
+      const prefix = activeDecisions[0].status === 'proposed' ? 'Proposed' : 'Decided';
+      parts.push(
+        ensureSentenceEnding(`${prefix}: ${truncateAtWordBoundary(topDec, 92)}`)
+      );
+    }
+  }
+
+  const openTasks = parsed.tasks.filter((t) => t.status !== 'done');
+  if (parts.length === 0 && openTasks.length > 0) {
+    const firstTask = cleanProseForSummary(openTasks[0].text);
+    if (firstTask) {
+      const suffix =
+        openTasks.length > 1 ? ` (+${openTasks.length - 1} more open)` : '';
+      parts.push(
+        `${truncateAtWordBoundary(firstTask, 120)}${suffix}`
+      );
+    }
+  } else if (openTasks.length > 0 && parts.join(' ').length < 135) {
+    parts.push(
+      `${openTasks.length} open ${openTasks.length === 1 ? 'task' : 'tasks'}.`
+    );
+  }
+
+  if (parts.length === 0) {
+    const fallbackText = cleanProseForSummary(body);
+    return fallbackText ? truncateAtWordBoundary(fallbackText, 160) : '';
+  }
+
+  return truncateAtWordBoundary(parts.join(' '), 175);
+}
+
+function cleanAiTimelineSummaryText(raw: string): string {
+  const cleaned = cleanProseForSummary(
+    raw
+      .replace(/^["'“”„]+|["'“”„]+$/g, '')
+      .replace(/^(?:summary|zusammenfassung)\s*:\s*/i, '')
+  );
+  return truncateAtWordBoundary(cleaned, 185);
+}
+
+/**
+ * Summarizes referenced timeline notes in a single batched LLM call (with persistent caching,
+ * pseudonymization, language support, and deterministic local fallback).
+ */
+export async function summarizeTimelineNotesWithAiOrFallback(
+  notesToSummarize: Note[],
+  directory: WorkspaceDirectory,
+  config: AiConfig
+): Promise<Record<string, TimelineNoteSummary>> {
+  const results: Record<string, TimelineNoteSummary> = {};
+  if (notesToSummarize.length === 0) return results;
+
+  const externalAi = isExternalAiConfigured(config);
+  const cache = loadTimelineSummaryCache();
+  const pendingNotes: Note[] = [];
+  const awaitedPromises: Array<{ noteId: string; promise: Promise<TimelineNoteSummary> }> = [];
+
+  for (const note of notesToSummarize) {
+    if (!note.body.trim()) {
+      results[note.id] = { summary: '', source: 'local', provider: 'Local Smart Engine' };
+      continue;
+    }
+
+    const sig = computeTimelineSummarySignature(note, config);
+    const cached = cache[note.id];
+    if (cached && cached.signature === sig) {
+      results[note.id] = {
+        summary: cached.summary,
+        source: cached.source,
+        provider: cached.provider,
+      };
+      continue;
+    }
+
+    if (!externalAi) {
+      const localSummary = buildLocalTimelineSummary(note, directory);
+      const item: TimelineNoteSummary = {
+        summary: localSummary,
+        source: 'local',
+        provider: 'Local Smart Engine',
+      };
+      cache[note.id] = { ...item, signature: sig, updatedAt: Date.now() };
+      results[note.id] = item;
+      continue;
+    }
+
+    const inflightKey = `${note.id}:${sig}`;
+    const existingPromise = inFlightTimelineSummaries.get(inflightKey);
+    if (existingPromise) {
+      awaitedPromises.push({ noteId: note.id, promise: existingPromise });
+    } else {
+      pendingNotes.push(note);
+    }
+  }
+
+  if (!externalAi) {
+    persistTimelineSummaryCache();
+    return results;
+  }
+
+  const language = getEffectiveAiLanguage(config);
+  const langMeta = AI_LANGUAGE_OPTIONS.find((opt) => opt.code === language);
+  const providerLabel = formatAiEngineLabel(config);
+
+  const BATCH_SIZE = 8;
+  for (let start = 0; start < pendingNotes.length; start += BATCH_SIZE) {
+    const batch = pendingNotes.slice(start, start + BATCH_SIZE);
+    const batchResolvers = new Map<string, (val: TimelineNoteSummary) => void>();
+
+    for (const note of batch) {
+      const sig = computeTimelineSummarySignature(note, config);
+      const inflightKey = `${note.id}:${sig}`;
+      const p = new Promise<TimelineNoteSummary>((resolve) => {
+        batchResolvers.set(note.id, resolve);
+      });
+      inFlightTimelineSummaries.set(inflightKey, p);
+      awaitedPromises.push({ noteId: note.id, promise: p });
+    }
+
+    const batchPromise = withAiActivity(
+      'AI: Summarizing timeline notes…',
+      config,
+      async () => {
+        const languageInstruction =
+          language === 'en'
+            ? 'Write all summaries in English.'
+            : `Write all summaries in ${langMeta?.englishName || language} (${langMeta?.label || language}), keeping proper names and identifiers intact.`;
+
+        const systemPrompt = `You summarize related workspace notes for a compact side-panel Timeline.
+${languageInstruction}
+Return STRICT JSON mapping each numbered note key ("1", "2", ...) to a concise 1–2 sentence plain-text summary (max 24 words / ~160 characters each).
+Focus on the core takeaway, key decision, or next step. Do NOT repeat the note title verbatim, do NOT use bullet points or Markdown formatting, and do NOT wrap values in extra quotes.`;
+
+        const userPrompt = batch
+          .map((n, idx) => {
+            const snippetBody = n.body.trim().slice(0, 1400);
+            return `[${idx + 1}] Title: ${n.title || 'Untitled'} (${n.date})\n${snippetBody}`;
+          })
+          .join('\n\n---\n\n');
+
+        let parsedMap: Record<string, unknown> | null = null;
+        try {
+          const llmRes = await callConfiguredLlmDetailed(
+            systemPrompt,
+            userPrompt,
+            config,
+            {
+              directory,
+              notes: batch,
+              skipAutoRehydrate: true,
+            }
+          );
+          const jsonMatch = llmRes.rawText.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            const rawParsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+            const rehydrated = llmRes.session.rehydrateValue(rawParsed);
+            if (rehydrated && typeof rehydrated === 'object') {
+              parsedMap = rehydrated as Record<string, unknown>;
+            }
+          }
+        } catch {
+          parsedMap = null;
+        }
+
+        let cacheUpdated = false;
+        batch.forEach((note, idx) => {
+          const key = String(idx + 1);
+          const rawVal = parsedMap?.[key];
+          const sig = computeTimelineSummarySignature(note, config);
+          const inflightKey = `${note.id}:${sig}`;
+
+          let finalSummary: TimelineNoteSummary;
+          if (typeof rawVal === 'string' && rawVal.trim()) {
+            const cleaned = cleanAiTimelineSummaryText(rawVal);
+            finalSummary = {
+              summary: cleaned || buildLocalTimelineSummary(note, directory),
+              source: cleaned ? 'ai' : 'local',
+              provider: cleaned ? providerLabel : 'Local Smart Engine (Fallback)',
+            };
+            if (cleaned) {
+              cache[note.id] = {
+                ...finalSummary,
+                signature: sig,
+                updatedAt: Date.now(),
+              };
+              cacheUpdated = true;
+            }
+          } else {
+            finalSummary = {
+              summary: buildLocalTimelineSummary(note, directory),
+              source: 'local',
+              provider: 'Local Smart Engine (Fallback)',
+            };
+          }
+
+          inFlightTimelineSummaries.delete(inflightKey);
+          batchResolvers.get(note.id)?.(finalSummary);
+        });
+
+        if (cacheUpdated) {
+          persistTimelineSummaryCache();
+        }
+      }
+    );
+
+    await batchPromise;
+  }
+
+  for (const item of awaitedPromises) {
+    results[item.noteId] = await item.promise;
+  }
+
+  return results;
 }

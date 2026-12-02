@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowLeft,
@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Minus,
   PanelRightClose,
+  RefreshCw,
   Send,
   Sparkles,
   User,
@@ -25,7 +26,16 @@ import type {
   TaskStatus,
   WorkspaceDirectory,
 } from '../types';
-import { askWorkspaceWithAiOrFallback, formatAiEngineLabel } from '../utils/aiProvider';
+import {
+  askWorkspaceWithAiOrFallback,
+  buildLocalTimelineSummary,
+  clearCachedTimelineSummaries,
+  formatAiEngineLabel,
+  getCachedTimelineSummary,
+  isExternalAiConfigured,
+  summarizeTimelineNotesWithAiOrFallback,
+  type TimelineNoteSummary,
+} from '../utils/aiProvider';
 import { computeContextRadar } from '../utils/contextEngine';
 import {
   extractInlineLabels,
@@ -247,6 +257,123 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
     });
   }, [radar.relatedNotes, activeCreationMs, directory.people]);
 
+  const externalAiEnabled = isExternalAiConfigured(aiConfig);
+  const [generatedSummaries, setGeneratedSummaries] = useState<
+    Record<string, TimelineNoteSummary>
+  >({});
+  const [summaryRefreshNonce, setSummaryRefreshNonce] = useState(0);
+
+  const aiConfigKey = `${aiConfig.provider}|${aiConfig.model}|${aiConfig.azureDeployment || ''}|${aiConfig.language || 'en'}|${aiConfig.apiKey.trim() ? '1' : '0'}`;
+
+  const timelineSummaryState = useMemo(() => {
+    const resolved: Record<string, TimelineNoteSummary> = {};
+    const missingForAi: Note[] = [];
+
+    for (const entry of timelineEntries) {
+      const n = entry.match.note;
+      const entryKey = `${n.id}:${n.updatedAt}:${n.body.length}:${aiConfigKey}:${summaryRefreshNonce}`;
+      const fromState = generatedSummaries[entryKey];
+      if (fromState) {
+        resolved[n.id] = fromState;
+        continue;
+      }
+
+      const cached = getCachedTimelineSummary(n, aiConfig);
+      if (cached) {
+        resolved[n.id] = cached;
+        continue;
+      }
+
+      if (!n.body.trim()) {
+        resolved[n.id] = {
+          summary: '',
+          source: 'local',
+          provider: 'Local Smart Engine',
+        };
+        continue;
+      }
+
+      if (!externalAiEnabled) {
+        resolved[n.id] = {
+          summary: buildLocalTimelineSummary(n, directory),
+          source: 'local',
+          provider: 'Local Smart Engine',
+        };
+      } else {
+        missingForAi.push(n);
+      }
+    }
+
+    return { resolved, missingForAi };
+  }, [
+    timelineEntries,
+    generatedSummaries,
+    aiConfig,
+    aiConfigKey,
+    externalAiEnabled,
+    directory,
+    summaryRefreshNonce,
+  ]);
+
+  const missingAiNotesKey = useMemo(
+    () =>
+      timelineSummaryState.missingForAi
+        .map((n) => `${n.id}:${n.updatedAt}:${n.body.length}`)
+        .join('|'),
+    [timelineSummaryState.missingForAi]
+  );
+
+  useEffect(() => {
+    if (tab !== 'timeline' || !externalAiEnabled || !missingAiNotesKey) return;
+    const notesToFetch = timelineSummaryState.missingForAi;
+    if (notesToFetch.length === 0) return;
+
+    let cancelled = false;
+    const delayMs = summaryRefreshNonce > 0 ? 50 : 400;
+    const timer = window.setTimeout(() => {
+      void summarizeTimelineNotesWithAiOrFallback(notesToFetch, directory, aiConfig).then(
+        (generated) => {
+          if (cancelled) return;
+          setGeneratedSummaries((prev) => {
+            const next = { ...prev };
+            for (const n of notesToFetch) {
+              const summary = generated[n.id];
+              if (summary) {
+                const entryKey = `${n.id}:${n.updatedAt}:${n.body.length}:${aiConfigKey}:${summaryRefreshNonce}`;
+                next[entryKey] = summary;
+              }
+            }
+            return next;
+          });
+        }
+      );
+    }, delayMs);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    tab,
+    externalAiEnabled,
+    missingAiNotesKey,
+    timelineSummaryState.missingForAi,
+    directory,
+    aiConfig,
+    aiConfigKey,
+    summaryRefreshNonce,
+  ]);
+
+  const isAnySummaryLoading =
+    tab === 'timeline' && externalAiEnabled && timelineSummaryState.missingForAi.length > 0;
+
+  const handleRefreshTimelineSummaries = () => {
+    const ids = timelineEntries.map((e) => e.match.note.id);
+    if (ids.length === 0) return;
+    clearCachedTimelineSummaries(ids);
+    setSummaryRefreshNonce((n) => n + 1);
+  };
+
   const handleOpenNoteLink = (targetTitle: string) => {
     if (onOpenNoteByTitle) {
       onOpenNoteByTitle(targetTitle);
@@ -343,6 +470,25 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
         </span>
 
         <div className="note-side-header-actions">
+          {tab === 'timeline' && externalAiEnabled && timelineEntries.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-icon btn-ghost note-side-min-btn"
+              title={
+                isAnySummaryLoading
+                  ? 'Summarizing timeline notes…'
+                  : `Refresh AI summaries (${formatAiEngineLabel(aiConfig)})`
+              }
+              aria-label="Refresh timeline AI summaries"
+              disabled={isAnySummaryLoading}
+              onClick={handleRefreshTimelineSummaries}
+            >
+              <RefreshCw
+                size={12.5}
+                className={isAnySummaryLoading ? 'ai-spin' : undefined}
+              />
+            </button>
+          )}
           {!isDrawer && (
             <button
               type="button"
@@ -442,6 +588,11 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
                     const client = note.clientId
                       ? directory.clients.find((c) => c.id === note.clientId)
                       : undefined;
+                    const summaryEntry = timelineSummaryState.resolved[note.id];
+                    const isSummarizing =
+                      externalAiEnabled && Boolean(note.body.trim()) && !summaryEntry;
+                    const summaryText = summaryEntry?.summary ?? '';
+                    const isAiBacked = summaryEntry?.source === 'ai';
 
                     return (
                       <React.Fragment key={`${activeNote.id}-${note.id}`}>
@@ -502,6 +653,35 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
                                   <span>{note.title || 'Untitled'}</span>
                                 </button>
                               </div>
+
+                              {/* Short AI Summary */}
+                              {isSummarizing ? (
+                                <div
+                                  className="timeline-note-summary timeline-note-summary-loading"
+                                  aria-live="polite"
+                                >
+                                  <Loader2 size={11} className="ai-spin timeline-summary-icon" />
+                                  <span className="timeline-summary-loading-text">
+                                    Summarizing…
+                                  </span>
+                                </div>
+                              ) : summaryText ? (
+                                <p
+                                  className={`timeline-note-summary ${isAiBacked ? 'is-ai' : ''}`}
+                                  title={
+                                    isAiBacked
+                                      ? `AI summary · ${summaryEntry.provider}\n\n${summaryText}`
+                                      : `Smart summary (configure an AI provider in Settings for LLM summaries)\n\n${summaryText}`
+                                  }
+                                >
+                                  <Sparkles
+                                    size={11}
+                                    className="timeline-summary-icon"
+                                    aria-hidden="true"
+                                  />
+                                  <span className="timeline-summary-text">{summaryText}</span>
+                                </p>
+                              ) : null}
 
                               {/* Persons */}
                               {entry.persons.length > 0 && (

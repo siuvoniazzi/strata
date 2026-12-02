@@ -472,6 +472,113 @@ function isCaretAtEndOfBlock(block: HTMLElement, range: Range): boolean {
   return probe.toString().length === 0;
 }
 
+function hasVisibleContent(node: Node): boolean {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return (node.nodeValue || '').length > 0;
+  }
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    const el = node as HTMLElement;
+    const tag = el.tagName.toUpperCase();
+    if (tag === 'BR') return false;
+    if (tag === 'IMG' || tag === 'HR' || el.classList.contains('doc-token')) return true;
+    for (let i = 0; i < el.childNodes.length; i++) {
+      if (hasVisibleContent(el.childNodes[i])) return true;
+    }
+  }
+  return false;
+}
+
+function isNodeAtBlockEnd(node: Node, block: HTMLElement | null): boolean {
+  let curr: Node | null = node;
+  while (curr && curr !== block) {
+    let sib: Node | null = curr.nextSibling;
+    while (sib) {
+      if (hasVisibleContent(sib)) return false;
+      sib = sib.nextSibling;
+    }
+    curr = curr.parentNode;
+  }
+  return true;
+}
+
+function findNextVisibleTextNode(node: Node, block: HTMLElement | null): Text | null {
+  let curr: Node | null = node;
+  while (curr && curr !== block) {
+    let sib: Node | null = curr.nextSibling;
+    while (sib) {
+      if (sib.nodeType === Node.TEXT_NODE) {
+        if ((sib.nodeValue || '').length > 0) return sib as Text;
+      } else if (sib.nodeType === Node.ELEMENT_NODE) {
+        const el = sib as HTMLElement;
+        if (el.tagName.toUpperCase() === 'BR' || el.tagName.toUpperCase() === 'IMG') {
+          return null;
+        }
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let t: Node | null;
+        while ((t = walker.nextNode())) {
+          if ((t.nodeValue || '').length > 0) return t as Text;
+        }
+      }
+      sib = sib.nextSibling;
+    }
+    curr = curr.parentNode;
+  }
+  return null;
+}
+
+function makeSafeTrailingOutsideText(
+  trailing: string,
+  refNode: Node,
+  restAfterEnd: string,
+  block: HTMLElement | null
+): string {
+  if (!trailing) return '';
+  if (trailing.endsWith(' ')) {
+    const nextText = restAfterEnd || (findNextVisibleTextNode(refNode, block)?.nodeValue ?? '');
+    const atEnd = !restAfterEnd && isNodeAtBlockEnd(refNode, block);
+    const nextStartsWithSpace = /^[\s\u00A0]/.test(nextText);
+    if (atEnd || nextStartsWithSpace) {
+      return `${trailing.slice(0, -1)}\u00A0`;
+    }
+  }
+  return trailing;
+}
+
+function removeFollowingEmptyTextNodes(refNode: Node): void {
+  let sib = refNode.nextSibling;
+  while (sib && sib.nodeType === Node.TEXT_NODE && !(sib.nodeValue || '').length) {
+    const toRemove = sib;
+    sib = sib.nextSibling;
+    toRemove.parentNode?.removeChild(toRemove);
+  }
+}
+
+function insertOutsideTextAfterToken(
+  tokenEl: HTMLElement,
+  text: string,
+  caretOffset = text.length
+): Text {
+  removeFollowingEmptyTextNodes(tokenEl);
+  let targetNode: Text;
+  const nextSib = tokenEl.nextSibling;
+  if (nextSib && nextSib.nodeType === Node.TEXT_NODE) {
+    targetNode = nextSib as Text;
+    targetNode.nodeValue = text + (targetNode.nodeValue || '');
+  } else {
+    targetNode = document.createTextNode(text);
+    tokenEl.after(targetNode);
+  }
+  const sel = window.getSelection();
+  if (sel) {
+    const nextRange = document.createRange();
+    nextRange.setStart(targetNode, Math.min(targetNode.length, Math.max(0, caretOffset)));
+    nextRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+  }
+  return targetNode;
+}
+
 function isGenericClipboardImageName(name: string): boolean {
   const trimmed = (name || '').trim();
   return !trimmed || /^(?:image|blob|clipboard|pasted[-_ ]?image)(?:\.[a-z0-9]+)?$/i.test(trimmed);
@@ -1238,6 +1345,52 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
         onSyncSelection?.(snap);
       }
 
+      // Escape the right edge of an inline token (.doc-person / .doc-label / .doc-link) when typing Space or punctuation
+      if (
+        !isComposingRef.current &&
+        inputType === 'insertText' &&
+        typeof ev.data === 'string' &&
+        /^[ \t\u00A0,.;:!?)]/.test(ev.data)
+      ) {
+        const sel = window.getSelection();
+        if (sel && sel.isCollapsed && sel.rangeCount > 0) {
+          const range = sel.getRangeAt(0);
+          let tokenEl: HTMLElement | null = null;
+          let curr: Node | null = range.startContainer;
+          while (curr && curr !== el) {
+            if (
+              curr.nodeType === Node.ELEMENT_NODE &&
+              (curr as HTMLElement).classList.contains('doc-token')
+            ) {
+              tokenEl = curr as HTMLElement;
+              break;
+            }
+            curr = curr.parentNode;
+          }
+          if (tokenEl) {
+            const endProbe = document.createRange();
+            endProbe.selectNodeContents(tokenEl);
+            endProbe.setStart(range.startContainer, range.startOffset);
+            if (endProbe.toString().length === 0) {
+              ev.preventDefault();
+              pendingInputMetaRef.current = null;
+              const blk = findEditableBlock(tokenEl, el);
+              const normalizedData = ev.data.replace(/\u00A0/g, ' ');
+              const outChar = makeSafeTrailingOutsideText(normalizedData, tokenEl, '', blk);
+              insertOutsideTextAfterToken(tokenEl, outChar);
+              setActiveToken(null);
+              setAutocomplete(null);
+              emitMarkdownFromDom({
+                label: 'Typing',
+                coalesceKey: 'doc-type',
+                wordBoundary: /\s/.test(normalizedData),
+              });
+              return;
+            }
+          }
+        }
+      }
+
       if (inputType === 'insertText' || inputType === 'insertCompositionText') {
         pendingInputMetaRef.current = {
           label: 'Typing',
@@ -1265,7 +1418,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
 
     el.addEventListener('beforeinput', onNativeBeforeInput);
     return () => el.removeEventListener('beforeinput', onNativeBeforeInput);
-  }, [onRedo, onSyncSelection, onUndo, rawMode]);
+  }, [emitMarkdownFromDom, onRedo, onSyncSelection, onUndo, rawMode]);
 
   const handleScopeOrClientChange = (val: string) => {
     if (val === '__new_client__') {
@@ -2278,6 +2431,66 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
     refreshSelectionToolbarState();
   };
 
+  const replaceSliceInTextNode = (
+    textNode: Text,
+    startOffset: number,
+    endOffset: number,
+    spanEl: HTMLElement,
+    trailingOutsideText: string,
+    options?: { advanceOverLeadingSpace?: boolean }
+  ) => {
+    const rawVal = textNode.nodeValue || '';
+    const beforeStr = rawVal.slice(0, startOffset);
+    const restAfterEnd = rawVal.slice(endOffset);
+    const blk = docRef.current ? findEditableBlock(textNode, docRef.current) : null;
+    const safeTrailing = makeSafeTrailingOutsideText(
+      trailingOutsideText,
+      textNode,
+      restAfterEnd,
+      blk
+    );
+
+    removeFollowingEmptyTextNodes(textNode);
+    textNode.nodeValue = beforeStr;
+
+    const combinedAfter = safeTrailing + restAfterEnd;
+    let caretNode: Text | null = null;
+    let caretOffset = 0;
+
+    if (combinedAfter) {
+      const afterNode = document.createTextNode(combinedAfter);
+      textNode.after(spanEl, afterNode);
+      caretNode = afterNode;
+      caretOffset = safeTrailing.length;
+      if (
+        !safeTrailing &&
+        options?.advanceOverLeadingSpace &&
+        /^[\s\u00A0]/.test(restAfterEnd)
+      ) {
+        caretOffset = 1;
+      }
+    } else {
+      textNode.after(spanEl);
+    }
+
+    if (!beforeStr) {
+      textNode.remove();
+    }
+
+    const sel = window.getSelection();
+    if (sel) {
+      const nextRange = document.createRange();
+      if (caretNode) {
+        nextRange.setStart(caretNode, Math.min(caretNode.length, caretOffset));
+      } else {
+        nextRange.setStartAfter(spanEl);
+      }
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+    }
+  };
+
   const applyAutocompleteItem = (item: (typeof autocompleteItems)[number]) => {
     if (!autocomplete) return;
     recordPreEditSelection();
@@ -2349,19 +2562,19 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       return;
     }
 
-    const delRange = document.createRange();
-    delRange.setStart(autocomplete.textNode, autocomplete.tokenStart);
-    delRange.setEnd(autocomplete.textNode, autocomplete.cursorPos);
-    delRange.deleteContents();
-
-    const sel = window.getSelection();
-    if (sel) {
-      sel.removeAllRanges();
-      sel.addRange(delRange);
-    }
-
     // Handle slash block conversions cleanly in-place
     if (item.replacement.startsWith('__BLOCK_')) {
+      const delRange = document.createRange();
+      delRange.setStart(autocomplete.textNode, autocomplete.tokenStart);
+      delRange.setEnd(autocomplete.textNode, autocomplete.cursorPos);
+      delRange.deleteContents();
+
+      const sel = window.getSelection();
+      if (sel) {
+        sel.removeAllRanges();
+        sel.addRange(delRange);
+      }
+
       const blk = findEditableBlock(delRange.startContainer, root);
       if (blk && !blk.textContent?.trim()) {
         blk.innerHTML = '<br>';
@@ -2377,7 +2590,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       return;
     }
 
-    // Insert rich inline token span + trailing space outside the span
+    // Insert rich inline token span + trailing space outside the span without empty text-node litter
     const span = document.createElement('span');
     if (autocomplete.kind === 'person') {
       span.className = 'doc-token doc-person';
@@ -2397,23 +2610,16 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       span.textContent = item.tokenValue;
     }
 
-    const endNode = delRange.endContainer;
-    const isAtLineEnd =
-      endNode.nodeType === Node.TEXT_NODE
-        ? delRange.endOffset >= (endNode.nodeValue || '').length &&
-          (!endNode.nextSibling || endNode.nextSibling.nodeName === 'BR')
-        : delRange.endOffset >= endNode.childNodes.length;
-    const trailingSpace = document.createTextNode(isAtLineEnd ? '\u00A0' : ' ');
-    delRange.insertNode(trailingSpace);
-    delRange.insertNode(span);
-
-    if (sel) {
-      const afterRange = document.createRange();
-      afterRange.setStart(trailingSpace, 1);
-      afterRange.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(afterRange);
-    }
+    const restAfter = (autocomplete.textNode.nodeValue || '').slice(autocomplete.cursorPos);
+    const hasFollowingSpace = /^[\s\u00A0]/.test(restAfter);
+    replaceSliceInTextNode(
+      autocomplete.textNode,
+      autocomplete.tokenStart,
+      autocomplete.cursorPos,
+      span,
+      hasFollowingSpace ? '' : ' ',
+      { advanceOverLeadingSpace: true }
+    );
 
     setAutocomplete(null);
     setActiveToken(null);
@@ -2471,39 +2677,21 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
     const isTaskBlock = Boolean(blk?.classList.contains('doc-task'));
     const tokenText = isTaskBlock ? `due:${isoDate}` : isoDate;
 
-    const delRange = document.createRange();
-    delRange.setStart(autocomplete.textNode, autocomplete.tokenStart);
-    delRange.setEnd(autocomplete.textNode, autocomplete.cursorPos);
-    delRange.deleteContents();
-
-    const sel = window.getSelection();
-    if (sel) {
-      sel.removeAllRanges();
-      sel.addRange(delRange);
-    }
-
     const span = document.createElement('span');
     span.className = 'doc-token doc-due';
     span.setAttribute('contenteditable', 'false');
     span.textContent = tokenText;
 
-    const endNode = delRange.endContainer;
-    const isAtLineEnd =
-      endNode.nodeType === Node.TEXT_NODE
-        ? delRange.endOffset >= (endNode.nodeValue || '').length &&
-          (!endNode.nextSibling || endNode.nextSibling.nodeName === 'BR')
-        : delRange.endOffset >= endNode.childNodes.length;
-    const trailingSpace = document.createTextNode(isAtLineEnd ? '\u00A0' : ' ');
-    delRange.insertNode(trailingSpace);
-    delRange.insertNode(span);
-
-    if (sel) {
-      const afterRange = document.createRange();
-      afterRange.setStart(trailingSpace, 1);
-      afterRange.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(afterRange);
-    }
+    const restAfter = (autocomplete.textNode.nodeValue || '').slice(autocomplete.cursorPos);
+    const hasFollowingSpace = /^[\s\u00A0]/.test(restAfter);
+    replaceSliceInTextNode(
+      autocomplete.textNode,
+      autocomplete.tokenStart,
+      autocomplete.cursorPos,
+      span,
+      hasFollowingSpace ? '' : ' ',
+      { advanceOverLeadingSpace: true }
+    );
 
     setAutocomplete(null);
     setActiveToken(null);
@@ -2690,39 +2878,6 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
     return span;
   };
 
-  const replaceSliceInTextNode = (
-    textNode: Text,
-    startOffset: number,
-    endOffset: number,
-    spanEl: HTMLElement,
-    trailingOutsideText: string
-  ) => {
-    const rawVal = textNode.nodeValue || '';
-    const beforeStr = rawVal.slice(0, startOffset);
-    const restAfterEnd = rawVal.slice(endOffset);
-    const isAtLineEnd = !restAfterEnd && (!textNode.nextSibling || textNode.nextSibling.nodeName === 'BR');
-    const safeTrailing =
-      isAtLineEnd && trailingOutsideText.endsWith(' ')
-        ? `${trailingOutsideText.slice(0, -1)}\u00A0`
-        : trailingOutsideText;
-
-    textNode.nodeValue = beforeStr;
-    const afterNode = document.createTextNode(safeTrailing + restAfterEnd);
-    textNode.after(spanEl, afterNode);
-    if (!beforeStr) {
-      textNode.remove();
-    }
-
-    const sel = window.getSelection();
-    if (sel) {
-      const nextRange = document.createRange();
-      nextRange.setStart(afterNode, safeTrailing.length);
-      nextRange.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(nextRange);
-    }
-  };
-
   // Ensure spaces, punctuation, or subsequent words (including via mobile IME/composition) never stay trapped inside .doc-token
   const normalizeInlineTokensInActiveBlock = () => {
     const root = docRef.current;
@@ -2749,8 +2904,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       const sigil = isPerson ? '@' : '#';
 
       if (!raw.startsWith(sigil) || raw.length <= 1 || /^[@#]\s/.test(raw)) {
-        const isAtEnd = !tokenEl.nextSibling || tokenEl.nextSibling.nodeName === 'BR';
-        const safeRaw = isAtEnd && raw.endsWith(' ') ? `${raw.slice(0, -1)}\u00A0` : raw;
+        const safeRaw = makeSafeTrailingOutsideText(raw, tokenEl, '', blk);
         const plain = document.createTextNode(safeRaw);
         tokenEl.replaceWith(plain);
         if (caretOffsetInToken !== null) {
@@ -2774,7 +2928,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
             (body.length === expected.length || /^[ \t\n,.;:!?)[\]]/.test(body.slice(expected.length)))
           ) {
             validLen = expected.length;
-          } else if (expected.toLowerCase().startsWith(body.toLowerCase())) {
+          } else if (!/\s$/.test(body) && expected.toLowerCase().startsWith(body.toLowerCase())) {
             validLen = body.length;
           } else {
             const bIdx = body.search(/[ \t\n,.;:!?)[\]]/);
@@ -2792,11 +2946,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       if (1 + validLen < raw.length) {
         const kept = body.slice(0, validLen);
         const overflowRaw = raw.slice(1 + validLen);
-        const isAtEnd = !tokenEl.nextSibling || tokenEl.nextSibling.nodeName === 'BR';
-        const safeOverflow =
-          isAtEnd && overflowRaw.endsWith(' ')
-            ? `${overflowRaw.slice(0, -1)}\u00A0`
-            : overflowRaw;
+        const safeOverflow = makeSafeTrailingOutsideText(overflowRaw, tokenEl, '', blk);
 
         tokenEl.textContent = `${sigil}${kept}`;
         if (isPerson) {
@@ -2806,19 +2956,38 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
           tokenEl.setAttribute('data-label', normalizeLabel(kept));
         }
 
-        const outNode = document.createTextNode(safeOverflow);
-        tokenEl.after(outNode);
-
-        if (caretOffsetInToken !== null) {
-          const r = document.createRange();
-          if (caretOffsetInToken <= 1 + validLen && tokenEl.firstChild) {
-            r.setStart(tokenEl.firstChild, Math.min((tokenEl.firstChild.nodeValue || '').length, caretOffsetInToken));
+        if (caretOffsetInToken !== null && caretOffsetInToken <= 1 + validLen && tokenEl.firstChild) {
+          removeFollowingEmptyTextNodes(tokenEl);
+          const nextSib = tokenEl.nextSibling;
+          if (nextSib && nextSib.nodeType === Node.TEXT_NODE) {
+            nextSib.nodeValue = safeOverflow + (nextSib.nodeValue || '');
           } else {
-            r.setStart(outNode, Math.min(outNode.length, Math.max(0, caretOffsetInToken - (1 + validLen))));
+            tokenEl.after(document.createTextNode(safeOverflow));
           }
+          const r = document.createRange();
+          r.setStart(
+            tokenEl.firstChild,
+            Math.min((tokenEl.firstChild.nodeValue || '').length, caretOffsetInToken)
+          );
           r.collapse(true);
           sel.removeAllRanges();
           sel.addRange(r);
+        } else {
+          const desiredOffset =
+            caretOffsetInToken !== null
+              ? Math.max(0, caretOffsetInToken - (1 + validLen))
+              : safeOverflow.length;
+          if (caretOffsetInToken !== null) {
+            insertOutsideTextAfterToken(tokenEl, safeOverflow, desiredOffset);
+          } else {
+            removeFollowingEmptyTextNodes(tokenEl);
+            const nextSib = tokenEl.nextSibling;
+            if (nextSib && nextSib.nodeType === Node.TEXT_NODE) {
+              nextSib.nodeValue = safeOverflow + (nextSib.nodeValue || '');
+            } else {
+              tokenEl.after(document.createTextNode(safeOverflow));
+            }
+          }
         }
       }
     }
@@ -2850,7 +3019,14 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       const fullToken = bracketPerson[1];
       const startIdx = cursorPos - fullToken.length;
       const span = createPersonTokenSpan(bracketPerson[2].trim());
-      replaceSliceInTextNode(textNode, startIdx, cursorPos, span, afterCursor.startsWith(' ') ? '' : ' ');
+      replaceSliceInTextNode(
+        textNode,
+        startIdx,
+        cursorPos,
+        span,
+        /^[\s\u00A0]/.test(afterCursor) ? '' : ' ',
+        { advanceOverLeadingSpace: true }
+      );
       return true;
     }
 
@@ -2864,7 +3040,14 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       span.className = 'doc-token doc-link';
       span.setAttribute('data-link', title);
       span.textContent = title;
-      replaceSliceInTextNode(textNode, startIdx, cursorPos, span, afterCursor.startsWith(' ') ? '' : ' ');
+      replaceSliceInTextNode(
+        textNode,
+        startIdx,
+        cursorPos,
+        span,
+        /^[\s\u00A0]/.test(afterCursor) ? '' : ' ',
+        { advanceOverLeadingSpace: true }
+      );
       return true;
     }
 
@@ -2897,109 +3080,68 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       }
     }
 
-    // 5. Unbracketed @person followed by space (or space + next word when no known multi-word person matches)
-    const personSpace = uptoCursor.match(/(?:^|[\s(])(@([\p{L}][\p{L}\p{N}._-]{0,30}(?:\s+[\p{L}\p{N}._-]{0,30})*\s?))$/u);
-    if (personSpace && /\s/.test(personSpace[2])) {
-      const atTokenWithTrail = personSpace[1]; // starts with '@'
-      const segment = personSpace[2]; // text after '@'
+    // 5a. Unbracketed @person followed by one or more spaces
+    const personTrailingSpace = uptoCursor.match(
+      /(?:^|[\s(])(@([\p{L}][\p{L}\p{N}._-]{0,30}(?:\s+[\p{L}\p{N}._-]{0,30})*)([ \t]+))$/u
+    );
+    if (personTrailingSpace) {
+      const fullMatch = personTrailingSpace[1]; // starts with '@'
+      const rawName = personTrailingSpace[2];
+      const trailingSpaces = personTrailingSpace[3];
+      const trimmed = rawName.replace(/\s+/g, ' ').trim();
+      const trimmedLower = trimmed.toLowerCase();
+      const startIdx = cursorPos - fullMatch.length;
+
+      const hasLongerKnownPerson = peopleRef.current.some((p) =>
+        p.name.toLowerCase().startsWith(`${trimmedLower} `)
+      );
+      const isKnownOrSingleWord =
+        !/\s/.test(trimmed) ||
+        peopleRef.current.some((p) => p.name.toLowerCase() === trimmedLower);
+
+      if (trimmed.length >= 1 && isKnownOrSingleWord && (!hasLongerKnownPerson || trailingSpaces.length >= 2)) {
+        const span = createPersonTokenSpan(trimmed);
+        replaceSliceInTextNode(textNode, startIdx, cursorPos, span, trailingSpaces);
+        return true;
+      }
+    }
+
+    // 5b. Unbracketed @person followed by space + continuation text/symbol that no longer matches any known person
+    const personWithNext = uptoCursor.match(
+      /(?:^|[\s(])(@([\p{L}][\p{L}\p{N}._-]{0,30}(?:\s+[\p{L}\p{N}._-]{0,30})*\s+[^\s]{1,30}))$/u
+    );
+    if (personWithNext) {
+      const fullMatch = personWithNext[1];
+      const segment = personWithNext[2];
       const segNorm = segment.replace(/\s+/g, ' ');
       const segLower = segNorm.toLowerCase();
-      const startIdx = cursorPos - atTokenWithTrail.length;
+      const startIdx = cursorPos - fullMatch.length;
 
-      if (segment.endsWith(' ')) {
-        const trimmed = segNorm.trimEnd();
-        const trimmedLower = trimmed.toLowerCase();
-        const hasLongerKnownPerson = peopleRef.current.some((p) =>
-          p.name.toLowerCase().startsWith(`${trimmedLower} `)
-        );
-        const isKnownOrSingleWord =
-          !/\s/.test(trimmed) ||
-          peopleRef.current.some((p) => p.name.toLowerCase() === trimmedLower);
-
-        if (!hasLongerKnownPerson && isKnownOrSingleWord && trimmed.length >= 1) {
-          const trailingSpaces = segment.slice( segment.trimEnd().length ) || ' ';
-          const span = createPersonTokenSpan(trimmed);
-          replaceSliceInTextNode(textNode, startIdx, cursorPos, span, trailingSpaces);
-          return true;
+      const stillMatchesKnownPerson = peopleRef.current.some((p) =>
+        p.name.toLowerCase().startsWith(segLower)
+      );
+      if (!stillMatchesKnownPerson) {
+        // Find longest prefix of words before whitespace that is a known person, else take first word
+        const words = segment.split(/(\s+)/);
+        let bestName = words[0];
+        let acc = words[0];
+        for (let i = 2; i < words.length - 1; i += 2) {
+          acc += words[i - 1] + words[i];
+          const normAcc = acc.replace(/\s+/g, ' ').toLowerCase();
+          if (peopleRef.current.some((p) => p.name.toLowerCase() === normAcc)) {
+            bestName = acc;
+          }
         }
-      } else {
-        const stillMatchesKnownPerson = peopleRef.current.some((p) =>
-          p.name.toLowerCase().startsWith(segLower)
-        );
-        if (!stillMatchesKnownPerson) {
-          // Find longest prefix of words before the last space that is a known person, else take first word
-          const words = segment.split(/(\s+)/); // preserves exact whitespace separators
-          let bestName = words[0];
-          let acc = words[0];
-          for (let i = 2; i < words.length - 1; i += 2) {
-            acc += words[i - 1] + words[i];
-            const normAcc = acc.replace(/\s+/g, ' ').toLowerCase();
-            if (peopleRef.current.some((p) => p.name.toLowerCase() === normAcc)) {
-              bestName = acc;
-            }
-          }
-          if (bestName.trim().length >= 1) {
-            const overflowSuffix = segment.slice(bestName.length);
-            const span = createPersonTokenSpan(bestName.replace(/\s+/g, ' '));
-            replaceSliceInTextNode(textNode, startIdx, cursorPos, span, overflowSuffix);
-            return true;
-          }
+        if (bestName.trim().length >= 1) {
+          const overflowSuffix = segment.slice(bestName.length);
+          const span = createPersonTokenSpan(bestName.replace(/\s+/g, ' '));
+          replaceSliceInTextNode(textNode, startIdx, cursorPos, span, overflowSuffix);
+          return true;
         }
       }
     }
 
     return false;
-  };
-
-  // Prevent typing spaces/punctuation at the right edge of an inline token from bleeding token color
-  const handleDocBeforeInput = (e: React.FormEvent<HTMLDivElement>) => {
-    const native = e.nativeEvent as Partial<InputEvent>;
-    const data =
-      typeof native.data === 'string'
-        ? native.data
-        : typeof (e as unknown as { data?: unknown }).data === 'string'
-        ? (e as unknown as { data: string }).data
-        : null;
-    if (!data || !/^[ \t,.;:!?)]/.test(data)) return;
-
-    const root = docRef.current;
-    const sel = window.getSelection();
-    if (!root || !sel || !sel.isCollapsed || sel.rangeCount === 0) return;
-
-    const range = sel.getRangeAt(0);
-    let tokenEl: HTMLElement | null = null;
-    let curr: Node | null = range.startContainer;
-    while (curr && curr !== root) {
-      if (curr.nodeType === Node.ELEMENT_NODE && (curr as HTMLElement).classList.contains('doc-token')) {
-        tokenEl = curr as HTMLElement;
-        break;
-      }
-      curr = curr.parentNode;
-    }
-    if (!tokenEl) return;
-
-    const endProbe = document.createRange();
-    endProbe.selectNodeContents(tokenEl);
-    endProbe.setStart(range.startContainer, range.startOffset);
-    if (endProbe.toString().length === 0) {
-      e.preventDefault();
-      pendingInputMetaRef.current = null;
-      const isAtLineEnd = !tokenEl.nextSibling || tokenEl.nextSibling.nodeName === 'BR';
-      const outChar = data === ' ' && isAtLineEnd ? '\u00A0' : data;
-      const textNode = document.createTextNode(outChar);
-      tokenEl.after(textNode);
-      const nextRange = document.createRange();
-      nextRange.setStart(textNode, textNode.length);
-      nextRange.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(nextRange);
-      setActiveToken(null);
-      emitMarkdownFromDom({
-        label: 'Typing',
-        coalesceKey: 'doc-type',
-        wordBoundary: /\s/.test(data),
-      });
-    }
   };
 
   const handleDocInput = () => {
@@ -4740,7 +4882,6 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
               isComposingRef.current = false;
               handleDocInput();
             }}
-            onBeforeInput={handleDocBeforeInput}
             onInput={handleDocInput}
             onKeyDown={handleDocKeyDown}
             onPointerDown={handleDocPointerDown}
@@ -4839,6 +4980,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
         <div
           className="autocomplete-popover"
           style={{ top: autocomplete.rect.top, left: autocomplete.rect.left }}
+          onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => e.stopPropagation()}
         >
           {autocompleteItems.map((item, i) => (
