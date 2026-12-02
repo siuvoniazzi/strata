@@ -1555,9 +1555,11 @@ export function App() {
         }
       }
 
-      // If an external AI provider is configured and we haven't generated today's AI briefing in this language yet, trigger once
+      // If an external AI provider is configured and the user is viewing Daily Brief / Reports,
+      // auto-generate today's AI briefing once per day/language (never while actively typing in Notes).
       const autoGenKey = `${today}|${effectiveLanguage}`;
       if (
+        mainView === 'reports' &&
         aiConfig.provider !== 'local' &&
         (!prev ||
           prev.date !== today ||
@@ -1576,6 +1578,7 @@ export function App() {
     notes,
     directory,
     activeNoteId,
+    mainView,
     aiConfig,
     handleRefreshDailyBriefing,
     syncSingleNoteToDisk,

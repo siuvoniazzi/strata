@@ -308,29 +308,37 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
   const [generatedSummaries, setGeneratedSummaries] = useState<
     Record<string, TimelineNoteSummary>
   >({});
-  const [summaryRefreshNonce, setSummaryRefreshNonce] = useState(0);
+  const [refreshingNoteIds, setRefreshingNoteIds] = useState<Set<string>>(() => new Set());
 
   const aiConfigKey = `${aiConfig.provider}|${aiConfig.model}|${aiConfig.azureDeployment || ''}|${aiConfig.language || 'en'}|${aiConfig.apiKey.trim() ? '1' : '0'}`;
 
-  const timelineSummaryState = useMemo(() => {
+  // Zero-network resolution: read saved note.aiSummary, fresh cache, manually refreshed state,
+  // or instant local summary. Never auto-fires LLM calls while the user is typing.
+  const timelineSummaries = useMemo(() => {
     const resolved: Record<string, TimelineNoteSummary> = {};
-    const missingForAi: Note[] = [];
 
     for (const entry of timelineEntries) {
       const n = entry.match.note;
-      const entryKey = `${n.id}:${n.updatedAt}:${n.body.length}:${aiConfigKey}:${summaryRefreshNonce}`;
+      const entryKey = `${n.id}:${n.updatedAt}:${n.body.length}:${aiConfigKey}`;
       const fromState = generatedSummaries[entryKey];
       if (fromState) {
         resolved[n.id] = fromState;
         continue;
       }
 
-      if (summaryRefreshNonce === 0) {
-        const cached = getCachedTimelineSummary(n, aiConfig);
-        if (cached) {
-          resolved[n.id] = cached;
-          continue;
-        }
+      const cached = getCachedTimelineSummary(n, aiConfig);
+      if (cached) {
+        resolved[n.id] = cached;
+        continue;
+      }
+
+      if (n.aiSummary?.trim()) {
+        resolved[n.id] = {
+          summary: n.aiSummary.trim(),
+          source: n.aiSummarySource || 'ai',
+          provider: n.aiSummaryProvider || 'AI Summary',
+        };
+        continue;
       }
 
       if (!n.body.trim()) {
@@ -342,57 +350,33 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
         continue;
       }
 
-      if (!externalAiEnabled) {
-        if (n.aiSummary?.trim()) {
-          resolved[n.id] = {
-            summary: n.aiSummary.trim(),
-            source: n.aiSummarySource || 'ai',
-            provider: n.aiSummaryProvider || 'AI Summary',
-          };
-        } else {
-          resolved[n.id] = {
-            summary: buildLocalTimelineSummary(n, directory),
-            source: 'local',
-            provider: 'Local Smart Engine',
-          };
-        }
-      } else {
-        missingForAi.push(n);
-      }
+      resolved[n.id] = {
+        summary: buildLocalTimelineSummary(n, directory),
+        source: 'local',
+        provider: 'Local Smart Engine',
+      };
     }
 
-    return { resolved, missingForAi };
-  }, [
-    timelineEntries,
-    generatedSummaries,
-    aiConfig,
-    aiConfigKey,
-    externalAiEnabled,
-    directory,
-    summaryRefreshNonce,
-  ]);
+    return resolved;
+  }, [timelineEntries, generatedSummaries, aiConfig, aiConfigKey, directory]);
 
-  const missingAiNotesKey = useMemo(
-    () =>
-      timelineSummaryState.missingForAi
-        .map((n) => `${n.id}:${n.updatedAt}:${n.body.length}`)
-        .join('|'),
-    [timelineSummaryState.missingForAi]
-  );
+  const isAnySummaryLoading = refreshingNoteIds.size > 0;
 
-  useEffect(() => {
-    if (tab !== 'timeline' || !externalAiEnabled || !missingAiNotesKey) return;
-    const notesToFetch = timelineSummaryState.missingForAi;
+  const handleRefreshTimelineSummaries = () => {
+    if (!externalAiEnabled || isAnySummaryLoading) return;
+    const notesToFetch = timelineEntries
+      .map((e) => e.match.note)
+      .filter((n) => Boolean(n.body.trim()));
     if (notesToFetch.length === 0) return;
 
-    let cancelled = false;
-    const forceRefresh = summaryRefreshNonce > 0;
-    const delayMs = forceRefresh ? 50 : 400;
-    const timer = window.setTimeout(() => {
-      void summarizeTimelineNotesWithAiOrFallback(notesToFetch, directory, aiConfig, {
-        forceRefresh,
-      }).then((generated) => {
-        if (cancelled) return;
+    const ids = notesToFetch.map((n) => n.id);
+    clearCachedTimelineSummaries(ids);
+    setRefreshingNoteIds(new Set(ids));
+
+    void summarizeTimelineNotesWithAiOrFallback(notesToFetch, directory, aiConfig, {
+      forceRefresh: true,
+    })
+      .then((generated) => {
         const toPersist: Record<string, SavedNoteSummaryUpdate> = {};
         for (const n of notesToFetch) {
           const summary = generated[n.id];
@@ -410,7 +394,7 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
           for (const n of notesToFetch) {
             const summary = generated[n.id];
             if (summary) {
-              const entryKey = `${n.id}:${n.updatedAt}:${n.body.length}:${aiConfigKey}:${summaryRefreshNonce}`;
+              const entryKey = `${n.id}:${n.updatedAt}:${n.body.length}:${aiConfigKey}`;
               next[entryKey] = summary;
             }
           }
@@ -419,33 +403,10 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
         if (onSaveNoteSummaries && Object.keys(toPersist).length > 0) {
           onSaveNoteSummaries(toPersist);
         }
+      })
+      .finally(() => {
+        setRefreshingNoteIds(new Set());
       });
-    }, delayMs);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [
-    tab,
-    externalAiEnabled,
-    missingAiNotesKey,
-    timelineSummaryState.missingForAi,
-    directory,
-    aiConfig,
-    aiConfigKey,
-    summaryRefreshNonce,
-    onSaveNoteSummaries,
-  ]);
-
-  const isAnySummaryLoading =
-    tab === 'timeline' && externalAiEnabled && timelineSummaryState.missingForAi.length > 0;
-
-  const handleRefreshTimelineSummaries = () => {
-    const ids = timelineEntries.map((e) => e.match.note.id);
-    if (ids.length === 0) return;
-    clearCachedTimelineSummaries(ids);
-    setSummaryRefreshNonce((n) => n + 1);
   };
 
   const [quoteModalNote, setQuoteModalNote] = useState<Note | null>(null);
@@ -815,9 +776,8 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
                     const client = note.clientId
                       ? directory.clients.find((c) => c.id === note.clientId)
                       : undefined;
-                    const summaryEntry = timelineSummaryState.resolved[note.id];
-                    const isSummarizing =
-                      externalAiEnabled && Boolean(note.body.trim()) && !summaryEntry;
+                    const summaryEntry = timelineSummaries[note.id];
+                    const isSummarizing = refreshingNoteIds.has(note.id);
                     const summaryText = summaryEntry?.summary ?? '';
                     const isAiBacked = summaryEntry?.source === 'ai';
 
