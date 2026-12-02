@@ -68,11 +68,14 @@ import type {
   WorkspacePreferences,
 } from './types';
 import {
+  computeNoteSummarySignature,
   getAiActivitySnapshot,
   getEffectiveAiLanguage,
+  isExternalAiConfigured,
   loadAiConfig,
   type SavedNoteSummaryUpdate,
   subscribeAiActivity,
+  summarizeNoteWithAiOrFallback,
 } from './utils/aiProvider';
 import { computeContextRadar } from './utils/contextEngine';
 import {
@@ -1672,6 +1675,44 @@ export function App() {
     },
     [syncSingleNoteToDisk]
   );
+
+  // Auto-summarize a note ONLY after it leaves the front editor (user switches to another note/view),
+  // never while the user is actively editing it.
+  const frontNoteId =
+    mainView === 'notes' && !draftNote && (!isMobile || mobileNotesPane === 'editor')
+      ? activeNoteId
+      : null;
+  const prevFrontNoteIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const prevId = prevFrontNoteIdRef.current;
+    prevFrontNoteIdRef.current = frontNoteId;
+
+    if (!hydrated || !prevId || prevId === frontNoteId) return;
+    if (!isExternalAiConfigured(aiConfig)) return;
+
+    const leavingNote = notesRef.current.find((n) => n.id === prevId);
+    if (!leavingNote || isDailyBriefingNote(leavingNote)) return;
+    if (leavingNote.body.trim().length < 12) return;
+
+    const expectedSig = computeNoteSummarySignature(leavingNote, aiConfig);
+    if (leavingNote.aiSummary?.trim() && leavingNote.aiSummarySignature === expectedSig) {
+      return;
+    }
+
+    void summarizeNoteWithAiOrFallback(leavingNote, directoryRef.current, aiConfig).then((res) => {
+      if (res.summary.trim() && res.source === 'ai') {
+        handleSaveNoteSummaries({
+          [leavingNote.id]: {
+            summary: res.summary.trim(),
+            source: res.source,
+            provider: res.provider,
+            signature: res.signature || expectedSig,
+          },
+        });
+      }
+    });
+  }, [hydrated, frontNoteId, aiConfig, handleSaveNoteSummaries]);
 
   const handleDeleteNote = useCallback(
     (noteId: string) => {
