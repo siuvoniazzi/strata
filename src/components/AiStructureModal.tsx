@@ -116,9 +116,22 @@ export const AiStructureModal: React.FC<AiStructureModalProps> = ({
       nextBody = normalizeStructuredMarkdown(note.body);
     }
 
+    const nextTitle = applyMetadata ? proposal.suggestedTitle : note.title;
+    const contentModified = nextBody !== note.body || nextTitle !== note.title;
+    const originalBeforeAi =
+      note.originalBeforeAi ??
+      (contentModified && (note.body.trim() || note.title.trim())
+        ? {
+            title: note.title,
+            body: note.body,
+            capturedAt: new Date().toISOString(),
+            provider: proposal.usedProvider,
+          }
+        : undefined);
+
     const updated: Note = {
       ...note,
-      title: applyMetadata ? proposal.suggestedTitle : note.title,
+      title: nextTitle,
       scope: applyMetadata ? proposal.suggestedScope : note.scope,
       clientId: applyMetadata ? proposal.suggestedClientId : note.clientId,
       projectId: applyMetadata ? proposal.suggestedProjectId : note.projectId,
@@ -127,6 +140,7 @@ export const AiStructureModal: React.FC<AiStructureModalProps> = ({
         ? Array.from(new Set([...note.labels, ...proposal.suggestedLabels]))
         : note.labels,
       body: nextBody,
+      ...(originalBeforeAi ? { originalBeforeAi } : {}),
       updatedAt: new Date().toISOString(),
     };
 
@@ -344,25 +358,30 @@ export const AiStructureModal: React.FC<AiStructureModalProps> = ({
           )}
         </div>
 
-        <div className="modal-footer">
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={loading || !proposal}
-            onClick={handleConfirm}
-          >
-            {loading ? (
-              <>
-                <Loader2 size={13} className="ai-spin" />
-                Analyzing…
-              </>
-            ) : (
-              'Apply Selected Changes'
-            )}
-          </button>
+        <div className="modal-footer" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+            Original note is preserved (hidden by default in the note footer).
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={loading || !proposal}
+              onClick={handleConfirm}
+            >
+              {loading ? (
+                <>
+                  <Loader2 size={13} className="ai-spin" />
+                  Analyzing…
+                </>
+              ) : (
+                'Apply Selected Changes'
+              )}
+            </button>
+          </div>
         </div>
       </div>
     </div>

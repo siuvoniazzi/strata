@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -8,6 +8,7 @@ import {
   FileText,
   FolderKanban,
   Hash,
+  History,
   Printer,
   User,
   X,
@@ -24,6 +25,7 @@ import type {
 import type { SavedNoteSummaryUpdate } from '../utils/aiProvider';
 import { extractInlineMentions, getAllNoteLabels } from '../utils/markdown';
 import { NoteSummaryBox } from './NoteSummaryBox';
+import { OriginalNoteDrawer } from './OriginalNoteDrawer';
 import { ReportsView } from './ReportsView';
 import { RichMarkdown } from './RichMarkdown';
 import { ShareNoteMenu } from './ShareNoteMenu';
@@ -118,6 +120,7 @@ export const WorkspaceOverlay: React.FC<WorkspaceOverlayProps> = ({
   onSaveNoteSummaries,
 }) => {
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const [openOriginalNoteId, setOpenOriginalNoteId] = useState<string | null>(null);
   const currentEntry = stack[stack.length - 1];
 
   useEffect(() => {
@@ -529,6 +532,39 @@ export const WorkspaceOverlay: React.FC<WorkspaceOverlayProps> = ({
                       </div>
                     )}
                   </div>
+
+                  {targetNote.originalBeforeAi && (
+                    <div className="overlay-original-footer no-print">
+                      <button
+                        type="button"
+                        className={`original-note-toggle-btn ${
+                          openOriginalNoteId === targetNote.id ? 'is-open' : ''
+                        }`}
+                        onClick={() =>
+                          setOpenOriginalNoteId((cur) =>
+                            cur === targetNote.id ? null : targetNote.id
+                          )
+                        }
+                        title={
+                          openOriginalNoteId === targetNote.id
+                            ? 'Hide preserved original note'
+                            : 'View original note preserved before AI restructuring'
+                        }
+                      >
+                        <History size={11} />
+                        <span>
+                          {openOriginalNoteId === targetNote.id ? 'Hide original' : 'Original note'}
+                        </span>
+                      </button>
+                      <OriginalNoteDrawer
+                        note={targetNote}
+                        allNotes={notes}
+                        directory={directory}
+                        isOpen={openOriginalNoteId === targetNote.id}
+                        onClose={() => setOpenOriginalNoteId(null)}
+                      />
+                    </div>
+                  )}
                 </article>
               );
             })()

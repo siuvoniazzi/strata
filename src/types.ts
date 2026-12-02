@@ -29,6 +29,13 @@ export interface Person {
   isInternal?: boolean;
 }
 
+export interface NoteOriginalSnapshot {
+  title: string;
+  body: string;
+  capturedAt: string; // ISO timestamp
+  provider?: string;
+}
+
 export interface Note {
   id: string;
   title: string;
@@ -43,6 +50,7 @@ export interface Note {
   aiSummarySignature?: string; // Signature of content + AI config when summary was generated
   aiSummaryProvider?: string; // Engine label that generated the summary
   aiSummarySource?: 'ai' | 'local'; // External LLM vs deterministic local summary
+  originalBeforeAi?: NoteOriginalSnapshot; // Preserved original note before AI restructuring (hidden by default)
   createdAt: string;
   updatedAt: string;
   filePath?: string;

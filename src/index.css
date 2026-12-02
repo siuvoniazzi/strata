@@ -3152,6 +3152,111 @@ textarea {
   font-size: 12.5px;
 }
 
+/* ============================================================
+   Preserved Original Note (Hidden by Default After AI Restructure)
+   ============================================================ */
+
+.original-note-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.original-note-toggle-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.original-note-toggle-btn.is-open {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent-primary) 30%, var(--border-subtle));
+  color: var(--accent-text);
+}
+
+.original-note-drawer {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-sidebar);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.original-note-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.original-note-drawer-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.original-note-drawer-meta {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.original-note-drawer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.original-note-drawer-orig-title {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.original-note-drawer-orig-title-label {
+  color: var(--text-muted);
+}
+
+.original-note-drawer-body {
+  font-size: 13px;
+  color: var(--text-secondary);
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.original-note-drawer-raw {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+.overlay-original-footer {
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
 .timeline-match-row {
   display: flex;
   flex-wrap: wrap;

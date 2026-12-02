@@ -44,7 +44,15 @@ import {
   summarizeTimelineNotesWithAiOrFallback,
   type TimelineNoteSummary,
 } from '../utils/aiProvider';
-import { computeContextRadar } from '../utils/contextEngine';
+import {
+  computeContextRadar,
+  countRelatedNoteMatches,
+  DEFAULT_TIMELINE_MATCH_PARAMS,
+  loadTimelineMatchParams,
+  loadTimelineMinMatches,
+  saveTimelineMatchParams,
+  saveTimelineMinMatches,
+} from '../utils/contextEngine';
 import {
   extractInlineLabels,
   extractInlineMentions,
@@ -60,43 +68,9 @@ import { RichMarkdown } from './RichMarkdown';
 
 const TASK_STATUS_CYCLE: TaskStatus[] = ['todo', 'done'];
 const DECISION_STATUS_CYCLE: DecisionStatus[] = ['agreed', 'proposed', 'superseded'];
-const TIMELINE_MIN_MATCHES_KEY = 'strata.timelineMinMatches.v1';
-const TIMELINE_MATCH_PARAMS_KEY = 'strata.timelineMatchParams.v1';
-
-const DEFAULT_MATCH_PARAMS: TimelineMatchParams = {
-  people: true,
-  topics: true,
-  title: true,
-};
-
-function loadTimelineMinMatches(): number {
-  try {
-    const raw = localStorage.getItem(TIMELINE_MIN_MATCHES_KEY);
-    const parsed = raw ? Number.parseInt(raw, 10) : 1;
-    return Number.isFinite(parsed) && parsed >= 1 ? Math.min(10, parsed) : 1;
-  } catch {
-    return 1;
-  }
-}
-
-function loadTimelineMatchParams(): TimelineMatchParams {
-  try {
-    const raw = localStorage.getItem(TIMELINE_MATCH_PARAMS_KEY);
-    if (!raw) return DEFAULT_MATCH_PARAMS;
-    const parsed = JSON.parse(raw) as Partial<TimelineMatchParams>;
-    return {
-      people: parsed.people !== false,
-      topics: parsed.topics !== false,
-      title: parsed.title !== false,
-    };
-  } catch {
-    return DEFAULT_MATCH_PARAMS;
-  }
-}
 
 function countMatchCriteria(match: RelatedNoteMatch): number {
-  const { directLink, people, labels, titleTerms } = match.matchedBy;
-  return (directLink ? 1 : 0) + people.length + labels.length + titleTerms.length;
+  return countRelatedNoteMatches(match);
 }
 
 interface ContextTimelineProps {
@@ -105,6 +79,10 @@ interface ContextTimelineProps {
   directory: WorkspaceDirectory;
   aiConfig: AiConfig;
   variant?: 'rail' | 'drawer';
+  minMatches?: number;
+  onChangeMinMatches?: (nextVal: number) => void;
+  matchParams?: TimelineMatchParams;
+  onChangeMatchParams?: (nextParams: TimelineMatchParams) => void;
   requestedTab?: 'timeline' | 'ask' | 'tasks' | 'decisions' | null;
   onClearRequestedTab?: () => void;
   onInsertIntoActiveNote: (markdownSnippet: string) => void;
@@ -229,6 +207,10 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
   directory,
   aiConfig,
   variant = 'rail',
+  minMatches: minMatchesProp,
+  onChangeMinMatches: onChangeMinMatchesProp,
+  matchParams: matchParamsProp,
+  onChangeMatchParams: onChangeMatchParamsProp,
   requestedTab,
   onClearRequestedTab,
   onInsertIntoActiveNote,
@@ -265,51 +247,56 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
     privacyReport?: AiPrivacyReport;
   } | null>(null);
 
-  const [matchParams, setMatchParams] = useState<TimelineMatchParams>(loadTimelineMatchParams);
+  const [localMatchParams, setLocalMatchParams] =
+    useState<TimelineMatchParams>(loadTimelineMatchParams);
+  const [localMinMatches, setLocalMinMatches] = useState<number>(loadTimelineMinMatches);
+
+  const matchParams = matchParamsProp ?? localMatchParams;
+  const minMatches = minMatchesProp ?? localMinMatches;
   const hasAnyMatchParam = matchParams.people || matchParams.topics || matchParams.title;
 
   const handleToggleMatchParam = (key: keyof TimelineMatchParams, enabled: boolean) => {
-    setMatchParams((prev) => {
-      const next = { ...prev, [key]: enabled };
-      try {
-        localStorage.setItem(TIMELINE_MATCH_PARAMS_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage write errors
-      }
-      return next;
-    });
+    const next = { ...matchParams, [key]: enabled };
+    if (onChangeMatchParamsProp) {
+      onChangeMatchParamsProp(next);
+    } else {
+      setLocalMatchParams(next);
+      saveTimelineMatchParams(next);
+    }
   };
 
   const handleEnableAllMatchParams = () => {
-    setMatchParams(DEFAULT_MATCH_PARAMS);
-    try {
-      localStorage.setItem(TIMELINE_MATCH_PARAMS_KEY, JSON.stringify(DEFAULT_MATCH_PARAMS));
-    } catch {
-      // Ignore storage write errors
+    if (onChangeMatchParamsProp) {
+      onChangeMatchParamsProp(DEFAULT_TIMELINE_MATCH_PARAMS);
+    } else {
+      setLocalMatchParams(DEFAULT_TIMELINE_MATCH_PARAMS);
+      saveTimelineMatchParams(DEFAULT_TIMELINE_MATCH_PARAMS);
+    }
+  };
+
+  const handleChangeMinMatches = (nextVal: number) => {
+    const clamped = Math.max(1, Math.min(10, Math.round(nextVal)));
+    if (onChangeMinMatchesProp) {
+      onChangeMinMatchesProp(clamped);
+    } else {
+      setLocalMinMatches(clamped);
+      saveTimelineMinMatches(clamped);
     }
   };
 
   const radar = useMemo(
-    () => computeContextRadar(activeNote, allNotes, directory, matchParams),
-    [activeNote, allNotes, directory, matchParams]
+    () =>
+      computeContextRadar(activeNote, allNotes, directory, {
+        ...matchParams,
+        minMatches,
+      }),
+    [activeNote, allNotes, directory, matchParams, minMatches]
   );
 
   const currentItems = useMemo(
     () => parseNoteItems(activeNote, directory.people),
     [activeNote, directory.people]
   );
-
-  const [minMatches, setMinMatches] = useState<number>(loadTimelineMinMatches);
-
-  const handleChangeMinMatches = (nextVal: number) => {
-    const clamped = Math.max(1, Math.min(10, Math.round(nextVal)));
-    setMinMatches(clamped);
-    try {
-      localStorage.setItem(TIMELINE_MIN_MATCHES_KEY, String(clamped));
-    } catch {
-      // Ignore storage write errors
-    }
-  };
 
   const activeCreationMs = useMemo(() => getNoteCreationMs(activeNote), [activeNote]);
 

@@ -3,6 +3,7 @@ import type {
   ParsedDecision,
   ParsedTask,
   RelatedNoteMatch,
+  TimelineMatchParams,
   WorkspaceDirectory,
 } from '../types';
 import {
@@ -16,6 +17,56 @@ import {
   resolveKnownPersonName,
   stripMarkdownFormatting,
 } from './markdown';
+
+const TIMELINE_MIN_MATCHES_KEY = 'strata.timelineMinMatches.v1';
+const TIMELINE_MATCH_PARAMS_KEY = 'strata.timelineMatchParams.v1';
+
+export const DEFAULT_TIMELINE_MATCH_PARAMS: TimelineMatchParams = {
+  people: true,
+  topics: true,
+  title: true,
+};
+
+export function loadTimelineMinMatches(): number {
+  try {
+    const raw = localStorage.getItem(TIMELINE_MIN_MATCHES_KEY);
+    const parsed = raw ? Number.parseInt(raw, 10) : 1;
+    return Number.isFinite(parsed) && parsed >= 1 ? Math.min(10, parsed) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+export function saveTimelineMinMatches(val: number): void {
+  try {
+    localStorage.setItem(TIMELINE_MIN_MATCHES_KEY, String(val));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export function loadTimelineMatchParams(): TimelineMatchParams {
+  try {
+    const raw = localStorage.getItem(TIMELINE_MATCH_PARAMS_KEY);
+    if (!raw) return DEFAULT_TIMELINE_MATCH_PARAMS;
+    const parsed = JSON.parse(raw) as Partial<TimelineMatchParams>;
+    return {
+      people: parsed.people !== false,
+      topics: parsed.topics !== false,
+      title: parsed.title !== false,
+    };
+  } catch {
+    return DEFAULT_TIMELINE_MATCH_PARAMS;
+  }
+}
+
+export function saveTimelineMatchParams(params: TimelineMatchParams): void {
+  try {
+    localStorage.setItem(TIMELINE_MATCH_PARAMS_KEY, JSON.stringify(params));
+  } catch {
+    // Ignore storage write errors
+  }
+}
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'will', 'are',
@@ -167,15 +218,23 @@ function extractTitleMatchTokens(title: string): string[] {
   return out;
 }
 
+export interface ContextRadarFilterOptions {
+  people?: boolean;
+  topics?: boolean;
+  title?: boolean;
+  minMatches?: number;
+}
+
+export function countRelatedNoteMatches(match: RelatedNoteMatch): number {
+  const { directLink, people, labels, titleTerms } = match.matchedBy;
+  return (directLink ? 1 : 0) + people.length + labels.length + titleTerms.length;
+}
+
 export function computeContextRadar(
   activeNote: Note,
   allNotes: Note[],
   directory: WorkspaceDirectory,
-  matchParams?: {
-    people?: boolean;
-    topics?: boolean;
-    title?: boolean;
-  }
+  matchParams?: ContextRadarFilterOptions
 ): {
   relatedNotes: RelatedNoteMatch[];
   carryForwardTasks: ParsedTask[];
@@ -184,6 +243,7 @@ export function computeContextRadar(
   const respectPeople = matchParams?.people !== false;
   const respectTopics = matchParams?.topics !== false;
   const respectTitle = matchParams?.title !== false;
+  const minMatches = Math.max(1, Math.round(matchParams?.minMatches ?? 1));
 
   const activeLabels = new Set(collectNoteLabels(activeNote));
   const activePeopleList = collectNotePeople(activeNote, directory.people);
@@ -212,8 +272,8 @@ export function computeContextRadar(
   }
 
   const relatedNotes: RelatedNoteMatch[] = [];
-  const carryForwardTasks: ParsedTask[] = [];
-  const priorDecisions: ParsedDecision[] = [];
+  const tasksByNoteId = new Map<string, ParsedTask[]>();
+  const decisionsByNoteId = new Map<string, ParsedDecision[]>();
 
   for (const candidate of otherNotes) {
     let score = 0;
@@ -270,12 +330,12 @@ export function computeContextRadar(
       reasons.push(`Title: ${sharedTitleTerms.slice(0, 2).join(', ')}`);
     }
 
-    const hasExplicitMatch =
-      hasDirectLink ||
-      sharedPeople.length > 0 ||
-      sharedLabels.length > 0 ||
-      sharedTitleTerms.length > 0;
-    if (!hasExplicitMatch) {
+    const matchCount =
+      (hasDirectLink ? 1 : 0) +
+      sharedPeople.length +
+      sharedLabels.length +
+      sharedTitleTerms.length;
+    if (matchCount === 0) {
       continue;
     }
 
@@ -295,54 +355,76 @@ export function computeContextRadar(
       score += Math.min(20, Math.round(lexicalScore));
     }
 
-    const parsed = parseNoteItems(candidate, directory.people);
-    const allCandPeopleInActive =
-      candPeople.length > 0 && candPeople.every((p) => activePeople.has(p.toLowerCase()));
+    // Only collect carry-forward tasks & prior decisions from notes that pass the active minMatches threshold
+    if (matchCount >= minMatches) {
+      const parsed = parseNoteItems(candidate, directory.people);
+      const allCandPeopleInActive =
+        candPeople.length > 0 && candPeople.every((p) => activePeople.has(p.toLowerCase()));
+      const noteTasks: ParsedTask[] = [];
+      const noteDecisions: ParsedDecision[] = [];
 
-    for (const t of parsed.tasks) {
-      if (t.status === 'done') continue;
-      const taskPeople = extractInlineMentions(t.rawLine, directory.people).map((p) =>
-        resolveKnownPersonName(p, directory.people).toLowerCase()
-      );
-      const matchesLabel = t.labels.some((lbl) => activeLabels.has(lbl));
-      const matchesPeople =
-        taskPeople.length > 0
-          ? taskPeople.some((p) => activePeople.has(p))
-          : allCandPeopleInActive;
-      const matchesDirectLink =
-        candidateLinksToActive ||
-        (activeExplicitlyLinksToCandidate &&
-          (taskPeople.length === 0 || activePeople.size === 0)) ||
-        Boolean(activeTitleNorm && extractWikiLinkTitles(t.rawLine).includes(activeTitleNorm));
+      for (const t of parsed.tasks) {
+        if (t.status === 'done') continue;
+        const taskPeople = extractInlineMentions(t.rawLine, directory.people).map((p) =>
+          resolveKnownPersonName(p, directory.people).toLowerCase()
+        );
+        const matchesLabel = respectTopics && t.labels.some((lbl) => activeLabels.has(lbl));
+        const matchesPeople =
+          respectPeople &&
+          (taskPeople.length > 0
+            ? taskPeople.some((p) => activePeople.has(p))
+            : allCandPeopleInActive);
+        const matchesTitleOrLink =
+          respectTitle &&
+          (candidateLinksToActive ||
+            (activeExplicitlyLinksToCandidate &&
+              (taskPeople.length === 0 || activePeople.size === 0)) ||
+            Boolean(
+              activeTitleNorm && extractWikiLinkTitles(t.rawLine).includes(activeTitleNorm)
+            ) ||
+            sharedTitleTerms.length > 0);
+        // If note matched via note-level topics (and Topics is enabled), include open tasks from that note when no task-specific filter excluded it
+        const matchesNoteTopics = respectTopics && sharedLabels.length > 0;
 
-      if (matchesLabel || matchesPeople || matchesDirectLink) {
-        carryForwardTasks.push(t);
+        if (matchesLabel || matchesPeople || matchesTitleOrLink || matchesNoteTopics) {
+          noteTasks.push(t);
+        }
       }
-    }
 
-    for (const d of parsed.decisions) {
-      if (d.status === 'superseded') continue;
-      const decisionRaw = d.rationale ? `${d.rawLine}\n${d.rationale}` : d.rawLine;
-      const decisionLabels = d.rationale
-        ? Array.from(new Set([...d.labels, ...extractInlineLabels(d.rationale)]))
-        : d.labels;
-      const decisionPeople = extractInlineMentions(decisionRaw, directory.people).map((p) =>
-        resolveKnownPersonName(p, directory.people).toLowerCase()
-      );
-      const matchesLabel = decisionLabels.some((lbl) => activeLabels.has(lbl));
-      const matchesPeople =
-        decisionPeople.length > 0
-          ? decisionPeople.some((p) => activePeople.has(p))
-          : allCandPeopleInActive;
-      const matchesDirectLink =
-        candidateLinksToActive ||
-        (activeExplicitlyLinksToCandidate &&
-          (decisionPeople.length === 0 || activePeople.size === 0)) ||
-        Boolean(activeTitleNorm && extractWikiLinkTitles(decisionRaw).includes(activeTitleNorm));
+      for (const d of parsed.decisions) {
+        if (d.status === 'superseded') continue;
+        const decisionRaw = d.rationale ? `${d.rawLine}\n${d.rationale}` : d.rawLine;
+        const decisionLabels = d.rationale
+          ? Array.from(new Set([...d.labels, ...extractInlineLabels(d.rationale)]))
+          : d.labels;
+        const decisionPeople = extractInlineMentions(decisionRaw, directory.people).map((p) =>
+          resolveKnownPersonName(p, directory.people).toLowerCase()
+        );
+        const matchesLabel =
+          respectTopics && decisionLabels.some((lbl) => activeLabels.has(lbl));
+        const matchesPeople =
+          respectPeople &&
+          (decisionPeople.length > 0
+            ? decisionPeople.some((p) => activePeople.has(p))
+            : allCandPeopleInActive);
+        const matchesTitleOrLink =
+          respectTitle &&
+          (candidateLinksToActive ||
+            (activeExplicitlyLinksToCandidate &&
+              (decisionPeople.length === 0 || activePeople.size === 0)) ||
+            Boolean(
+              activeTitleNorm && extractWikiLinkTitles(decisionRaw).includes(activeTitleNorm)
+            ) ||
+            sharedTitleTerms.length > 0);
+        const matchesNoteTopics = respectTopics && sharedLabels.length > 0;
 
-      if (matchesLabel || matchesPeople || matchesDirectLink) {
-        priorDecisions.push(d);
+        if (matchesLabel || matchesPeople || matchesTitleOrLink || matchesNoteTopics) {
+          noteDecisions.push(d);
+        }
       }
+
+      if (noteTasks.length > 0) tasksByNoteId.set(candidate.id, noteTasks);
+      if (noteDecisions.length > 0) decisionsByNoteId.set(candidate.id, noteDecisions);
     }
 
     const snippetQueryTerms = [
@@ -378,6 +460,22 @@ export function computeContextRadar(
   }
 
   relatedNotes.sort((a, b) => b.score - a.score || b.note.date.localeCompare(a.note.date));
+  const topRelatedNotes = relatedNotes.slice(0, 15);
+  const topVisibleNoteIds = new Set(
+    topRelatedNotes
+      .filter((match) => countRelatedNoteMatches(match) >= minMatches)
+      .map((match) => match.note.id)
+  );
+
+  const carryForwardTasks: ParsedTask[] = [];
+  const priorDecisions: ParsedDecision[] = [];
+  for (const noteId of topVisibleNoteIds) {
+    const tList = tasksByNoteId.get(noteId);
+    if (tList) carryForwardTasks.push(...tList);
+    const dList = decisionsByNoteId.get(noteId);
+    if (dList) priorDecisions.push(...dList);
+  }
+
   carryForwardTasks.sort((a, b) => {
     const prioRank = { high: 0, medium: 1, low: 2 };
     const pa = a.priority ? prioRank[a.priority] : 3;
@@ -387,7 +485,7 @@ export function computeContextRadar(
   priorDecisions.sort((a, b) => b.noteDate.localeCompare(a.noteDate));
 
   return {
-    relatedNotes: relatedNotes.slice(0, 15),
+    relatedNotes: topRelatedNotes,
     carryForwardTasks: carryForwardTasks.slice(0, 12),
     priorDecisions: priorDecisions.slice(0, 10),
   };

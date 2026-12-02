@@ -17,6 +17,7 @@ import {
   Gavel,
   Hash,
   Highlighter,
+  History,
   Image as ImageIcon,
   Italic,
   Link2,
@@ -85,6 +86,7 @@ import type {
 } from '../utils/undoHistory';
 import { ImageLightboxModal, type LightboxImageItem } from './ImageLightboxModal';
 import { NoteSummaryBox } from './NoteSummaryBox';
+import { OriginalNoteDrawer } from './OriginalNoteDrawer';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
 import { ShareNoteMenu } from './ShareNoteMenu';
 
@@ -983,6 +985,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
   const [newProjectPrompt, setNewProjectPrompt] = useState(false);
   const [newProjectName, setNewProjectName] = useState('');
   const [mobilePropsOpen, setMobilePropsOpen] = useState(false);
+  const [showOriginalNote, setShowOriginalNote] = useState(false);
   const [showInsertMenu, setShowInsertMenu] = useState(false);
   const [lightbox, setLightbox] = useState<{ images: LightboxImageItem[]; index: number } | null>(
     null
@@ -5114,10 +5117,55 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
                   <FolderKanban size={12} style={{ verticalAlign: '-2px', marginRight: 5 }} />
                   {computeNoteFilePath(note, directory)}
                 </span>
-                <span>
-                  {parsedItems.decisions.length} decision(s) · {parsedItems.tasks.length} task(s)
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+                  {note.originalBeforeAi && (
+                    <button
+                      type="button"
+                      className={`original-note-toggle-btn ${showOriginalNote ? 'is-open' : ''}`}
+                      onClick={() => setShowOriginalNote((v) => !v)}
+                      title={
+                        showOriginalNote
+                          ? 'Hide preserved original note'
+                          : 'View original note preserved before AI restructuring'
+                      }
+                    >
+                      <History size={11} />
+                      <span>{showOriginalNote ? 'Hide original' : 'Original note'}</span>
+                    </button>
+                  )}
+                  <span>
+                    {parsedItems.decisions.length} decision(s) · {parsedItems.tasks.length} task(s)
+                  </span>
                 </span>
               </div>
+
+              {note.originalBeforeAi && (
+                <OriginalNoteDrawer
+                  note={note}
+                  allNotes={allNotes}
+                  directory={directory}
+                  isOpen={showOriginalNote}
+                  onClose={() => setShowOriginalNote(false)}
+                  onRestoreOriginal={() => {
+                    const orig = note.originalBeforeAi;
+                    if (!orig) return;
+                    lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+                    const restored: Note = {
+                      ...note,
+                      title: orig.title,
+                      body: orig.body,
+                      updatedAt: new Date().toISOString(),
+                    };
+                    delete restored.originalBeforeAi;
+                    onUpdateNote(restored, {
+                      label: 'Restore original note',
+                      coalesceKey: null,
+                    });
+                    setShowOriginalNote(false);
+                    onNotify?.('Restored original note');
+                  }}
+                />
+              )}
             </div>
           </div>
 

@@ -64,6 +64,7 @@ import type {
   SyncTombstones,
   TaskHorizonBucket,
   TaskStatus,
+  TimelineMatchParams,
   WorkspaceDirectory,
   WorkspacePreferences,
 } from './types';
@@ -77,7 +78,13 @@ import {
   subscribeAiActivity,
   summarizeNoteWithAiOrFallback,
 } from './utils/aiProvider';
-import { computeContextRadar } from './utils/contextEngine';
+import {
+  computeContextRadar,
+  loadTimelineMatchParams,
+  loadTimelineMinMatches,
+  saveTimelineMatchParams,
+  saveTimelineMinMatches,
+} from './utils/contextEngine';
 import {
   buildDailyBriefingNote,
   buildDeterministicDailyBriefing,
@@ -2515,14 +2522,33 @@ export function App() {
     }
   };
 
+  const [timelineMinMatches, setTimelineMinMatches] = useState<number>(loadTimelineMinMatches);
+  const [timelineMatchParams, setTimelineMatchParams] =
+    useState<TimelineMatchParams>(loadTimelineMatchParams);
+
+  const handleChangeTimelineMinMatches = useCallback((nextVal: number) => {
+    const clamped = Math.max(1, Math.min(10, Math.round(nextVal)));
+    setTimelineMinMatches(clamped);
+    saveTimelineMinMatches(clamped);
+  }, []);
+
+  const handleChangeTimelineMatchParams = useCallback((nextParams: TimelineMatchParams) => {
+    setTimelineMatchParams(nextParams);
+    saveTimelineMatchParams(nextParams);
+  }, []);
+
   const activeNoteItems = useMemo(
     () => parseNoteItems(activeNote, directory.people),
     [activeNote, directory.people]
   );
 
   const activeContextRadar = useMemo(
-    () => computeContextRadar(activeNote, notes, directory),
-    [activeNote, notes, directory]
+    () =>
+      computeContextRadar(activeNote, notes, directory, {
+        ...timelineMatchParams,
+        minMatches: timelineMinMatches,
+      }),
+    [activeNote, notes, directory, timelineMatchParams, timelineMinMatches]
   );
 
   const shellClass = [
@@ -3729,6 +3755,10 @@ export function App() {
                     allNotes={notes}
                     directory={directory}
                     aiConfig={aiConfig}
+                    minMatches={timelineMinMatches}
+                    onChangeMinMatches={handleChangeTimelineMinMatches}
+                    matchParams={timelineMatchParams}
+                    onChangeMatchParams={handleChangeTimelineMatchParams}
                     requestedTab={radarRequestedTab}
                     onClearRequestedTab={() => setRadarRequestedTab(null)}
                     onInsertIntoActiveNote={(snippet) => {
@@ -4038,6 +4068,10 @@ export function App() {
           allNotes={notes}
           directory={directory}
           aiConfig={aiConfig}
+          minMatches={timelineMinMatches}
+          onChangeMinMatches={handleChangeTimelineMinMatches}
+          matchParams={timelineMatchParams}
+          onChangeMatchParams={handleChangeTimelineMatchParams}
           requestedTab={radarRequestedTab}
           onClearRequestedTab={() => setRadarRequestedTab(null)}
           onInsertIntoActiveNote={(snippet) => {

@@ -717,6 +717,15 @@ export function serializeNoteToMarkdown(note: Note, directory: WorkspaceDirector
     }
   }
 
+  if (note.originalBeforeAi) {
+    lines.push(`originalTitle: ${escapeYaml(note.originalBeforeAi.title)}`);
+    lines.push(`originalBody: ${escapeYaml(note.originalBeforeAi.body)}`);
+    lines.push(`originalCapturedAt: ${escapeYaml(note.originalBeforeAi.capturedAt)}`);
+    if (note.originalBeforeAi.provider) {
+      lines.push(`originalAiProvider: ${escapeYaml(note.originalBeforeAi.provider)}`);
+    }
+  }
+
   lines.push(`createdAt: ${note.createdAt}`);
   lines.push(`updatedAt: ${note.updatedAt}`);
   lines.push('---', '');
@@ -944,6 +953,23 @@ export function parseMarkdownToNote(
       ? meta.summarySignature.trim()
       : undefined;
 
+  const hasOriginalBody = typeof meta.originalBody === 'string';
+  const hasOriginalTitle = typeof meta.originalTitle === 'string';
+  const originalBeforeAi =
+    hasOriginalBody || hasOriginalTitle
+      ? {
+          title: typeof meta.originalTitle === 'string' ? meta.originalTitle : '',
+          body: typeof meta.originalBody === 'string' ? meta.originalBody : '',
+          capturedAt:
+            typeof meta.originalCapturedAt === 'string' && meta.originalCapturedAt.trim()
+              ? meta.originalCapturedAt.trim()
+              : resolvedUpdatedAt,
+          ...(typeof meta.originalAiProvider === 'string' && meta.originalAiProvider.trim()
+            ? { provider: meta.originalAiProvider.trim() }
+            : {}),
+        }
+      : undefined;
+
   const cleanFallbackKey = pathParts.join('/');
   const note: Note = {
     id: (typeof meta.id === 'string' && meta.id) || `note-${slugify(cleanFallbackKey)}`,
@@ -963,6 +989,7 @@ export function parseMarkdownToNote(
           aiSummarySignature,
         }
       : {}),
+    ...(originalBeforeAi ? { originalBeforeAi } : {}),
     createdAt: (typeof meta.createdAt === 'string' && meta.createdAt) || resolvedUpdatedAt,
     updatedAt: resolvedUpdatedAt,
     filePath: fallbackPath,

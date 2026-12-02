@@ -933,18 +933,20 @@ export async function syncWorkspaceWithFolder(
         if (diskTime > memTime) {
           byId.set(noteId, diskNote);
         } else if (diskTime === memTime) {
-          byId.set(
-            noteId,
-            !diskNote.aiSummary && existingMem.aiSummary
+          byId.set(noteId, {
+            ...diskNote,
+            ...(!diskNote.aiSummary && existingMem.aiSummary
               ? {
-                  ...diskNote,
                   aiSummary: existingMem.aiSummary,
                   aiSummarySignature: existingMem.aiSummarySignature,
                   aiSummaryProvider: existingMem.aiSummaryProvider,
                   aiSummarySource: existingMem.aiSummarySource,
                 }
-              : diskNote
-          );
+              : {}),
+            ...(!diskNote.originalBeforeAi && existingMem.originalBeforeAi
+              ? { originalBeforeAi: existingMem.originalBeforeAi }
+              : {}),
+          });
         }
       }
     }
