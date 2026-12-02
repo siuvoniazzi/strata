@@ -54,6 +54,7 @@ export const RichInlineText: React.FC<RichInlineTextProps> = ({
       '(?<!\\*)\\*(?!\\s|\\*).+?(?<!\\s|\\*)\\*(?!\\*)', // *italic*
       '(?<=^|[\\s([{"\'])_(?!\\s|_).+?(?<!\\s|_)_(?=$|[\\s,.;:!?)\\]}"\'])', // _italic_
       '~~(?!\\s).+?(?<!\\s)~~', // ~~strikethrough~~
+      '==(?!\\s).+?(?<!\\s)==', // ==highlight==
     ];
 
     return new RegExp(`(${patternParts.join('|')})`, 'giu');
@@ -307,6 +308,12 @@ export const RichInlineText: React.FC<RichInlineTextProps> = ({
       parts.push(<strong key={key}>{renderNested(raw.slice(2, -2))}</strong>);
     } else if (raw.startsWith('~~') && raw.endsWith('~~')) {
       parts.push(<s key={key}>{renderNested(raw.slice(2, -2))}</s>);
+    } else if (raw.startsWith('==') && raw.endsWith('==')) {
+      parts.push(
+        <mark key={key} className="rich-inline-mark">
+          {renderNested(raw.slice(2, -2))}
+        </mark>
+      );
     } else if (
       (raw.startsWith('*') && raw.endsWith('*')) ||
       (raw.startsWith('_') && raw.endsWith('_'))

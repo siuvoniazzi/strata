@@ -114,7 +114,7 @@ interface ReportsViewProps {
   onSaveBriefAsNote: (title: string, body: string, clientId: string | null, projectId: string | null) => void;
 }
 
-const TASK_CYCLE: TaskStatus[] = ['todo', 'doing', 'waiting', 'done'];
+const TASK_CYCLE: TaskStatus[] = ['todo', 'done'];
 const DEC_CYCLE: DecisionStatus[] = ['agreed', 'proposed', 'superseded'];
 
 function subtractDaysIso(baseDateStr: string, days: number): string {

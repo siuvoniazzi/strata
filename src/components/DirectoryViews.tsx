@@ -28,7 +28,7 @@ import {
 } from '../utils/markdown';
 import { RichInlineText } from './RichInlineText';
 
-const TASK_CYCLE: TaskStatus[] = ['todo', 'doing', 'waiting', 'done'];
+const TASK_CYCLE: TaskStatus[] = ['todo', 'done'];
 const DEC_CYCLE: DecisionStatus[] = ['agreed', 'proposed', 'superseded'];
 
 function getItemContextMeta(
@@ -90,7 +90,7 @@ export const TasksGlobalView: React.FC<{
   onUpdateTaskStatus,
   onDeleteTask,
 }) => {
-  const [statusFilter, setStatusFilter] = useState<'open' | TaskStatus | 'all'>('open');
+  const [statusFilter, setStatusFilter] = useState<'todo' | 'done' | 'all'>('todo');
   const [spaceFilter, setSpaceFilter] = useState('');
   const [projectFilter, setProjectFilter] = useState('');
   const [ownerFilter, setOwnerFilter] = useState('');
@@ -136,8 +136,7 @@ export const TasksGlobalView: React.FC<{
   }, [notes, directory.people]);
 
   const filtered = allTasks.filter((t) => {
-    if (statusFilter === 'open' && t.status === 'done') return false;
-    if (statusFilter !== 'open' && statusFilter !== 'all' && t.status !== statusFilter) return false;
+    if (statusFilter !== 'all' && t.status !== statusFilter) return false;
     const parentNote = noteById.get(t.noteId);
     if (spaceFilter === '__internal__') {
       if (parentNote?.scope !== 'internal') return false;
@@ -166,7 +165,7 @@ export const TasksGlobalView: React.FC<{
   };
 
   const hasActiveFilters = Boolean(
-    spaceFilter || projectFilter || ownerFilter || statusFilter !== 'open',
+    spaceFilter || projectFilter || ownerFilter || statusFilter !== 'todo',
   );
 
   return (
@@ -182,7 +181,7 @@ export const TasksGlobalView: React.FC<{
         </div>
 
         <div className="filter-bar">
-          {(['open', 'todo', 'doing', 'waiting', 'done', 'all'] as const).map((st) => (
+          {(['todo', 'done', 'all'] as const).map((st) => (
             <button
               key={st}
               type="button"
@@ -249,7 +248,7 @@ export const TasksGlobalView: React.FC<{
               type="button"
               className="btn btn-xs btn-ghost"
               onClick={() => {
-                setStatusFilter('open');
+                setStatusFilter('todo');
                 setSpaceFilter('');
                 setProjectFilter('');
                 setOwnerFilter('');

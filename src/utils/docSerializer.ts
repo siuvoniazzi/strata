@@ -11,8 +11,6 @@ import {
 
 const TASK_TO_STATUS_CHAR: Record<string, string> = {
   todo: ' ',
-  doing: '/',
-  waiting: '?',
   done: 'x',
 };
 
@@ -205,6 +203,7 @@ export function inlineMarkdownToHtml(
     '\\*\\*(.+?)\\*\\*', // **bold**
     '(?<!\\*)\\*(?!\\s)(.+?)(?<!\\s)\\*(?!\\*)', // *italic*
     '~~(.+?)~~', // ~~strikethrough~~
+    '==(.+?)==', // ==highlight==
   ];
 
   const masterRegex = new RegExp(patternParts.join('|'), 'giu');
@@ -292,6 +291,8 @@ export function inlineMarkdownToHtml(
       out.push(`<strong>${inlineMarkdownToHtml(raw.slice(2, -2), knownPeople)}</strong>`);
     } else if (raw.startsWith('~~') && raw.endsWith('~~')) {
       out.push(`<s>${inlineMarkdownToHtml(raw.slice(2, -2), knownPeople)}</s>`);
+    } else if (raw.startsWith('==') && raw.endsWith('==')) {
+      out.push(`<mark>${inlineMarkdownToHtml(raw.slice(2, -2), knownPeople)}</mark>`);
     } else if (raw.startsWith('*') && raw.endsWith('*')) {
       out.push(`<em>${inlineMarkdownToHtml(raw.slice(1, -1), knownPeople)}</em>`);
     } else {
@@ -683,6 +684,9 @@ function serializeInlineNode(node: Node): string {
   if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') {
     return wrapMarkdownMark(childrenText, '~~');
   }
+  if (tag === 'MARK') {
+    return wrapMarkdownMark(childrenText, '==');
+  }
   if (tag === 'A') {
     const href = (el.getAttribute('href') || '').trim();
     const label = childrenText.trim();
@@ -994,6 +998,7 @@ export function sanitizePastedHtml(rawHtml: string, knownPeople: Person[] = []):
     if (tag === 'STRONG' || tag === 'B') return inner ? `<strong>${inner}</strong>` : '';
     if (tag === 'EM' || tag === 'I') return inner ? `<em>${inner}</em>` : '';
     if (tag === 'S' || tag === 'STRIKE' || tag === 'DEL') return inner ? `<s>${inner}</s>` : '';
+    if (tag === 'MARK') return inner ? `<mark>${inner}</mark>` : '';
     if (tag === 'CODE') return inner ? `<code>${inner}</code>` : '';
     return inner;
   };

@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDownLeft,
   ArrowLeft,
@@ -10,10 +11,12 @@ import {
   MessageSquare,
   Minus,
   PanelRightClose,
+  Quote,
   RefreshCw,
   Send,
   Sparkles,
   User,
+  X,
 } from 'lucide-react';
 import type {
   AiConfig,
@@ -50,7 +53,7 @@ import { AiPrivacyInlineControls, AiPrivacyPromptDrawer } from './AiPrivacyBadge
 import { RichInlineText } from './RichInlineText';
 import { RichMarkdown } from './RichMarkdown';
 
-const TASK_STATUS_CYCLE: TaskStatus[] = ['todo', 'doing', 'waiting', 'done'];
+const TASK_STATUS_CYCLE: TaskStatus[] = ['todo', 'done'];
 const DECISION_STATUS_CYCLE: DecisionStatus[] = ['agreed', 'proposed', 'superseded'];
 
 interface ContextTimelineProps {
@@ -374,6 +377,86 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
     setSummaryRefreshNonce((n) => n + 1);
   };
 
+  const [quoteModalNote, setQuoteModalNote] = useState<Note | null>(null);
+  const [selectedQuoteText, setSelectedQuoteText] = useState('');
+  const quoteContentRef = useRef<HTMLDivElement | null>(null);
+
+  const readQuoteSelection = useCallback((): string => {
+    const container = quoteContentRef.current;
+    const sel = window.getSelection();
+    if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+      return '';
+    }
+    const range = sel.getRangeAt(0);
+    if (!container.contains(range.commonAncestorContainer)) {
+      return '';
+    }
+    return sel
+      .toString()
+      .replace(/\r\n?/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }, []);
+
+  const syncQuoteSelection = useCallback(() => {
+    setSelectedQuoteText(readQuoteSelection());
+  }, [readQuoteSelection]);
+
+  useEffect(() => {
+    if (!quoteModalNote) return;
+    const onSelectionChange = () => {
+      syncQuoteSelection();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setQuoteModalNote(null);
+        setSelectedQuoteText('');
+      }
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [quoteModalNote, syncQuoteSelection]);
+
+  const handleOpenQuoteModal = (targetNote: Note) => {
+    setSelectedQuoteText('');
+    setQuoteModalNote(targetNote);
+  };
+
+  const handleCloseQuoteModal = () => {
+    setQuoteModalNote(null);
+    setSelectedQuoteText('');
+  };
+
+  const handleInsertFromQuoteModal = () => {
+    if (!quoteModalNote) return;
+    const liveSelection = readQuoteSelection();
+    const quoteText = liveSelection || selectedQuoteText;
+    const refTitle = quoteModalNote.title || 'Untitled Note';
+    const refDate = quoteModalNote.date;
+
+    if (quoteText) {
+      const lines = quoteText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length <= 1) {
+        onInsertIntoActiveNote(`> "${lines[0] || quoteText}" — [[${refTitle}]] (${refDate})`);
+      } else {
+        const quotedLines = lines.map((l) => `> ${l}`).join('\n');
+        onInsertIntoActiveNote(`${quotedLines}\n> — [[${refTitle}]] (${refDate})`);
+      }
+    } else {
+      onInsertIntoActiveNote(`See [[${refTitle}]] (${refDate})`);
+    }
+
+    handleCloseQuoteModal();
+  };
+
   const handleOpenNoteLink = (targetTitle: string) => {
     if (onOpenNoteByTitle) {
       onOpenNoteByTitle(targetTitle);
@@ -584,7 +667,7 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
               ) : (
                 <div className="timeline-entries">
                   {timelineEntries.map((entry, idx) => {
-                    const { note, snippet } = entry.match;
+                    const { note, matchedBy } = entry.match;
                     const client = note.clientId
                       ? directory.clients.find((c) => c.id === note.clientId)
                       : undefined;
@@ -593,6 +676,27 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
                       externalAiEnabled && Boolean(note.body.trim()) && !summaryEntry;
                     const summaryText = summaryEntry?.summary ?? '';
                     const isAiBacked = summaryEntry?.source === 'ai';
+
+                    const matchedPeopleLower = new Set(
+                      matchedBy.people.map((p) => p.toLowerCase())
+                    );
+                    const matchedLabelsLower = new Set(
+                      matchedBy.labels.map((l) => l.toLowerCase())
+                    );
+                    const otherPersons = entry.persons.filter(
+                      (p) => !matchedPeopleLower.has(p.toLowerCase())
+                    );
+                    const otherLabels = entry.labels.filter(
+                      (l) => !matchedLabelsLower.has(l.toLowerCase())
+                    );
+                    const directLinkLabel =
+                      matchedBy.directLink === 'mutual'
+                        ? 'Linked ↔'
+                        : matchedBy.directLink === 'outgoing'
+                          ? 'Linked in note'
+                          : matchedBy.directLink === 'incoming'
+                            ? 'Links here'
+                            : null;
 
                     return (
                       <React.Fragment key={`${activeNote.id}-${note.id}`}>
@@ -683,10 +787,59 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
                                 </p>
                               ) : null}
 
-                              {/* Persons */}
-                              {entry.persons.length > 0 && (
-                                <div className="timeline-meta-row" aria-label="People">
-                                  {entry.persons.map((person) => (
+                              {/* Matching criteria responsible for surfacing this note */}
+                              <div
+                                className="timeline-match-row"
+                                aria-label="Matched criteria"
+                              >
+                                <span
+                                  className="timeline-match-label"
+                                  title="Criteria connecting this note to the active note"
+                                >
+                                  Matched
+                                </span>
+                                {directLinkLabel && (
+                                  <span
+                                    className="pill pill-link timeline-pill timeline-match-pill"
+                                    title={`Matched by direct note link (${directLinkLabel})`}
+                                  >
+                                    <Link2 size={10} />
+                                    <span>{directLinkLabel}</span>
+                                  </span>
+                                )}
+                                {matchedBy.people.map((person) => (
+                                  <button
+                                    key={`match-p-${person}`}
+                                    type="button"
+                                    className="pill pill-person timeline-pill timeline-match-pill"
+                                    onClick={() => onSelectPerson?.(person)}
+                                    title={`Matched by shared person: ${person}`}
+                                  >
+                                    <User size={10} />
+                                    <span>{person}</span>
+                                  </button>
+                                ))}
+                                {matchedBy.labels.map((label) => (
+                                  <button
+                                    key={`match-l-${label}`}
+                                    type="button"
+                                    className="pill pill-label timeline-pill timeline-match-pill"
+                                    onClick={() => onSelectLabel?.(label)}
+                                    title={`Matched by shared label: #${label}`}
+                                  >
+                                    <Hash size={10} />
+                                    <span>{label}</span>
+                                  </button>
+                                ))}
+                              </div>
+
+                              {/* Additional non-matching people & labels on this note */}
+                              {(otherPersons.length > 0 || otherLabels.length > 0) && (
+                                <div
+                                  className="timeline-meta-row timeline-meta-secondary"
+                                  aria-label="Other people and labels on this note"
+                                >
+                                  {otherPersons.map((person) => (
                                     <button
                                       key={person}
                                       type="button"
@@ -698,13 +851,7 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
                                       <span>{person}</span>
                                     </button>
                                   ))}
-                                </div>
-                              )}
-
-                              {/* Labels */}
-                              {entry.labels.length > 0 && (
-                                <div className="timeline-meta-row" aria-label="Labels">
-                                  {entry.labels.map((label) => (
+                                  {otherLabels.map((label) => (
                                     <button
                                       key={label}
                                       type="button"
@@ -724,24 +871,10 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
                                   <button
                                     type="button"
                                     className="btn btn-xs"
-                                    onClick={() =>
-                                      onInsertIntoActiveNote(`See [[${note.title}]] (${note.date})`)
-                                    }
-                                    title="Insert [[link]] into active note"
+                                    onClick={() => handleOpenQuoteModal(note)}
+                                    title="Select text to quote or insert a [[link]] to this note"
                                   >
-                                    [[Link]]
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-xs"
-                                    onClick={() =>
-                                      onInsertIntoActiveNote(
-                                        `> From [[${note.title}]] (${note.date}): "${snippet}"`
-                                      )
-                                    }
-                                    title="Quote snippet into active note"
-                                  >
-                                    Quote
+                                    <Quote size={11} /> Quote
                                   </button>
                                 </div>
                               </div>
@@ -1061,6 +1194,111 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
           </div>
         )}
       </div>
+
+      {quoteModalNote &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Quote or link ${quoteModalNote.title || 'Untitled Note'}`}
+            onClick={handleCloseQuoteModal}
+          >
+            <div className="modal-card quote-modal-card" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <div className="quote-modal-title-group">
+                  <Quote size={15} className="quote-modal-icon" />
+                  <div className="quote-modal-heading">
+                    <span className="quote-modal-title">
+                      {quoteModalNote.title || 'Untitled Note'}
+                    </span>
+                    <span className="quote-modal-date">{quoteModalNote.date}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-icon btn-ghost"
+                  onClick={handleCloseQuoteModal}
+                  aria-label="Close quote modal"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <div className="quote-modal-hint">
+                Select any text below to quote it with a link, or click <strong>Insert</strong>{' '}
+                without selecting to reference the note directly.
+              </div>
+
+              <div
+                ref={quoteContentRef}
+                className="modal-body quote-modal-body"
+                onMouseUp={syncQuoteSelection}
+                onKeyUp={syncQuoteSelection}
+              >
+                {quoteModalNote.body.trim() ? (
+                  <RichMarkdown
+                    markdown={quoteModalNote.body}
+                    people={directory.people}
+                    clients={directory.clients}
+                    notes={allNotes}
+                    noteId={quoteModalNote.id}
+                  />
+                ) : (
+                  <p className="quote-modal-empty">
+                    This note has no body text yet. Click Insert to add a link reference.
+                  </p>
+                )}
+              </div>
+
+              <div className="modal-footer quote-modal-footer">
+                <div className="quote-modal-status">
+                  {selectedQuoteText ? (
+                    <>
+                      <span className="quote-modal-status-badge is-selected">
+                        Selected quote + [[{quoteModalNote.title || 'Untitled Note'}]]
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-xs btn-ghost"
+                        onClick={() => {
+                          window.getSelection()?.removeAllRanges();
+                          setSelectedQuoteText('');
+                        }}
+                      >
+                        Clear
+                      </button>
+                    </>
+                  ) : (
+                    <span className="quote-modal-status-badge">
+                      No selection — inserts [[{quoteModalNote.title || 'Untitled Note'}]] link
+                    </span>
+                  )}
+                </div>
+                <div className="quote-modal-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={handleCloseQuoteModal}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={handleInsertFromQuoteModal}
+                  >
+                    <ArrowDownLeft size={13} />
+                    <span>Insert</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </aside>
   );
 };

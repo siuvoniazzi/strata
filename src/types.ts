@@ -1,6 +1,6 @@
 export type NoteScope = 'inbox' | 'internal' | 'client';
 
-export type TaskStatus = 'todo' | 'doing' | 'waiting' | 'done';
+export type TaskStatus = 'todo' | 'done';
 export type TaskPriority = 'high' | 'medium' | 'low';
 export type DecisionStatus = 'agreed' | 'proposed' | 'superseded';
 
@@ -208,6 +208,11 @@ export interface RelatedNoteMatch {
   score: number;
   reasons: string[];
   snippet: string;
+  matchedBy: {
+    directLink: 'mutual' | 'outgoing' | 'incoming' | null;
+    people: string[];
+    labels: string[];
+  };
 }
 
 export type ActiveMainView = 'notes' | 'tasks' | 'decisions' | 'reports' | 'people';

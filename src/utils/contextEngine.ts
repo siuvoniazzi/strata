@@ -265,11 +265,25 @@ export function computeContextRadar(
       ...matchedTerms,
     ];
 
+    const directLinkMatch: 'mutual' | 'outgoing' | 'incoming' | null =
+      activeLinksToCandidate && candidateLinksToActive
+        ? 'mutual'
+        : activeLinksToCandidate
+          ? 'outgoing'
+          : candidateLinksToActive
+            ? 'incoming'
+            : null;
+
     relatedNotes.push({
       note: candidate,
       score,
       reasons,
       snippet: buildSnippetAroundTerms(candidate.body, snippetQueryTerms),
+      matchedBy: {
+        directLink: directLinkMatch,
+        people: sharedPeople,
+        labels: sharedLabels,
+      },
     });
   }
 

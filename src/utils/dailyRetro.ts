@@ -449,7 +449,7 @@ export function resolveEffectiveTaskHorizon(
     return 'sometime';
   }
 
-  if (task.priority === 'high' || task.status === 'doing') {
+  if (task.priority === 'high') {
     return 'today';
   }
 
@@ -499,9 +499,6 @@ export function scoreTaskForFocus(
 
   if (task.priority === 'high') score += 18;
   else if (task.priority === 'medium') score += 7;
-
-  if (task.status === 'doing') score += 12;
-  else if (task.status === 'waiting') score += 4;
 
   if (plan?.comment?.trim()) score += 8;
 
@@ -701,9 +698,8 @@ export function computeWorkspaceSignals(
   };
 
   for (const t of activeOpenTasks) {
-    const isWaitingOrOverdue =
-      t.status === 'waiting' || Boolean(t.dueDate && t.dueDate < todayDate && t.owner);
-    if (!isWaitingOrOverdue) continue;
+    const isOverdueDelegated = Boolean(t.dueDate && t.dueDate < todayDate && t.owner);
+    if (!isOverdueDelegated) continue;
     const people = t.owner
       ? [t.owner]
       : extractInlineMentions(t.text, directory.people);
@@ -764,21 +760,7 @@ export function computeWorkspaceSignals(
       ? directory.projects.find((p) => p.id === t.projectId)?.name || null
       : null;
 
-    if (t.status === 'waiting' && ageDays >= 5) {
-      staleItems.push({
-        id: `stale-w-${t.id}`,
-        kind: 'waiting-task',
-        title: t.text,
-        noteId: t.noteId,
-        noteTitle: t.noteTitle,
-        ageDays,
-        personName: t.owner,
-        clientId: t.clientId,
-        projectId: t.projectId,
-        clientName,
-        projectName,
-      });
-    } else if (
+    if (
       !t.owner &&
       (t.priority === 'high' || (t.dueDate && t.dueDate <= addDaysIso(todayDate, 2)))
     ) {

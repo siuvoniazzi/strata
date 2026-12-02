@@ -69,6 +69,7 @@ export function stripMarkdownFormatting(text: string): string {
     .replace(/\*\*(.+?)\*\*/g, '$1')
     .replace(/(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)/g, '$1')
     .replace(/~~(.+?)~~/g, '$1')
+    .replace(/==(.+?)==/g, '$1')
     .replace(/\s*\n+\s*/g, ' · ')
     .replace(/(?:\s*·\s*){2,}/g, ' · ')
     .replace(/^\s*·\s*|\s*·\s*$/g, '')
@@ -199,16 +200,14 @@ export function getAllNoteLabels(note: Note): string[] {
 const STATUS_CHAR_TO_TASK: Record<string, TaskStatus> = {
   '': 'todo',
   ' ': 'todo',
-  '/': 'doing',
-  '?': 'waiting',
+  '/': 'todo',
+  '?': 'todo',
   x: 'done',
   X: 'done',
 };
 
 const TASK_TO_STATUS_CHAR: Record<TaskStatus, string> = {
   todo: ' ',
-  doing: '/',
-  waiting: '?',
   done: 'x',
 };
 

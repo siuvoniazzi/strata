@@ -264,16 +264,8 @@ export function computeDailyBriefingData(
       t.priority === 'high' &&
       resolveEffectiveTaskHorizon(t, retroStore, todayDate) !== 'sometime'
   );
-  const inProgressTasks = allOpenTasks.filter(
-    (t) =>
-      t.status === 'doing' &&
-      resolveEffectiveTaskHorizon(t, retroStore, todayDate) !== 'sometime'
-  );
-  const waitingTasks = allOpenTasks.filter(
-    (t) =>
-      t.status === 'waiting' &&
-      resolveEffectiveTaskHorizon(t, retroStore, todayDate) !== 'sometime'
-  );
+  const inProgressTasks: ParsedTask[] = [];
+  const waitingTasks: ParsedTask[] = [];
 
   // Capped, high-signal Today Focus list (instead of an unbounded union of 6 buckets)
   const urgentAndFocusTasks = focusTodayTasks.slice(0, 8);

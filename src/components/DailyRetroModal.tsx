@@ -7,7 +7,6 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
-  Clock,
   EyeOff,
   FileText,
   FolderKanban,
@@ -1067,35 +1066,6 @@ export const DailyRetroModal: React.FC<DailyRetroModalProps> = ({
                     >
                       <Check size={13} />
                       <span>{activeTask.status === 'done' ? 'Done ✓' : 'Mark Done'}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className={`retro-mini-toggle ${
-                        activeTask.status === 'doing' ? 'is-active' : ''
-                      }`}
-                      onClick={() =>
-                        onTriageTask(activeTask, {
-                          status: activeTask.status === 'doing' ? 'todo' : 'doing',
-                        })
-                      }
-                    >
-                      <span>Doing</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      className={`retro-mini-toggle ${
-                        activeTask.status === 'waiting' ? 'is-waiting' : ''
-                      }`}
-                      onClick={() =>
-                        onTriageTask(activeTask, {
-                          status: activeTask.status === 'waiting' ? 'todo' : 'waiting',
-                        })
-                      }
-                    >
-                      <Clock size={12} />
-                      <span>Waiting</span>
                     </button>
 
                     <button

@@ -144,14 +144,7 @@ export const RichMarkdown: React.FC<RichMarkdownProps> = ({
     }
 
     if (item.taskStatus) {
-      const symbol =
-        item.taskStatus === 'done'
-          ? '✓'
-          : item.taskStatus === 'doing'
-          ? '◐'
-          : item.taskStatus === 'waiting'
-          ? '◷'
-          : '';
+      const symbol = item.taskStatus === 'done' ? '✓' : '';
       return (
         <div className={`rich-md-task-item ${item.taskStatus === 'done' ? 'is-done' : ''}`}>
           <span className={`rich-md-checkbox status-${item.taskStatus}`} aria-hidden="true">

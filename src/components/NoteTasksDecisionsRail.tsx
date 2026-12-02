@@ -12,7 +12,7 @@ import { computeContextRadar } from '../utils/contextEngine';
 import { extractInlineMentions, parseNoteItems } from '../utils/markdown';
 import { RichInlineText } from './RichInlineText';
 
-const TASK_STATUS_CYCLE: TaskStatus[] = ['todo', 'doing', 'waiting', 'done'];
+const TASK_STATUS_CYCLE: TaskStatus[] = ['todo', 'done'];
 const DECISION_STATUS_CYCLE: DecisionStatus[] = ['agreed', 'proposed', 'superseded'];
 
 function nextTaskStatus(current: TaskStatus): TaskStatus {

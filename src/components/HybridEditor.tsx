@@ -16,6 +16,7 @@ import {
   FolderKanban,
   Gavel,
   Hash,
+  Highlighter,
   Image as ImageIcon,
   Italic,
   Link2,
@@ -206,9 +207,52 @@ type ActiveFormatState = {
   bold: boolean;
   italic: boolean;
   strike: boolean;
+  highlight: boolean;
 };
 
-const TASK_CYCLE: TaskStatus[] = ['todo', 'doing', 'waiting', 'done'];
+function findAncestorMark(node: Node | null, root: HTMLElement): HTMLElement | null {
+  let curr: Node | null = node;
+  while (curr && curr !== root) {
+    if (curr.nodeType === Node.ELEMENT_NODE && (curr as HTMLElement).tagName.toUpperCase() === 'MARK') {
+      return curr as HTMLElement;
+    }
+    curr = curr.parentNode;
+  }
+  return null;
+}
+
+function unwrapInlineElement(el: HTMLElement): void {
+  const parent = el.parentNode;
+  if (!parent) return;
+  while (el.firstChild) {
+    parent.insertBefore(el.firstChild, el);
+  }
+  parent.removeChild(el);
+}
+
+function mergeAdjacentMarks(container: HTMLElement): void {
+  const marks = Array.from(container.querySelectorAll('mark')) as HTMLElement[];
+  for (const mark of marks) {
+    if (!mark.isConnected) continue;
+    if (!mark.textContent && !mark.querySelector('img')) {
+      mark.remove();
+      continue;
+    }
+    while (
+      mark.nextSibling &&
+      mark.nextSibling.nodeType === Node.ELEMENT_NODE &&
+      (mark.nextSibling as HTMLElement).tagName.toUpperCase() === 'MARK'
+    ) {
+      const nextMark = mark.nextSibling as HTMLElement;
+      while (nextMark.firstChild) {
+        mark.appendChild(nextMark.firstChild);
+      }
+      nextMark.remove();
+    }
+  }
+}
+
+const TASK_CYCLE: TaskStatus[] = ['todo', 'done'];
 const DECISION_CYCLE: DecisionStatus[] = ['agreed', 'proposed', 'superseded'];
 const MAX_LIST_INDENT = 6;
 
@@ -950,6 +994,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
     bold: false,
     italic: false,
     strike: false,
+    highlight: false,
   });
 
   const docRef = useRef<HTMLDivElement | null>(null);
@@ -1200,7 +1245,12 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       // Ignore queryCommandState exceptions in non-standard contexts
     }
 
-    setActiveFormat({ block: blockType, bold, italic, strike });
+    const highlight = Boolean(
+      findAncestorMark(sel.anchorNode, root) &&
+        (sel.isCollapsed || findAncestorMark(sel.focusNode, root))
+    );
+
+    setActiveFormat({ block: blockType, bold, italic, strike, highlight });
 
     // Check if cursor rests inside an inline @person, #label, or [[note]] token
     let node: Node | null = sel.anchorNode;
@@ -2434,6 +2484,136 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
     refreshSelectionToolbarState();
   };
 
+  const toggleHighlightSelection = () => {
+    const root = docRef.current;
+    if (!root) return;
+    root.focus();
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    if (!root.contains(range.commonAncestorContainer)) return;
+
+    if (range.collapsed) {
+      const existingMark = findAncestorMark(range.startContainer, root);
+      if (!existingMark) return;
+      recordPreEditSelection();
+      const savedContainer = range.startContainer;
+      const savedOffset = range.startOffset;
+      unwrapInlineElement(existingMark);
+      try {
+        const nextRange = document.createRange();
+        nextRange.setStart(savedContainer, savedOffset);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      } catch {
+        // Ignore transient range errors
+      }
+      emitMarkdownFromDom({ label: 'Remove highlight', coalesceKey: null });
+      refreshSelectionToolbarState();
+      return;
+    }
+
+    const slices: Array<{ node: Text; start: number; end: number }> = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let curr: Node | null;
+    while ((curr = walker.nextNode())) {
+      const tn = curr as Text;
+      const len = (tn.nodeValue || '').length;
+      if (len === 0) continue;
+      if (!range.intersectsNode(tn)) continue;
+      const parentEl = tn.parentElement;
+      if (
+        parentEl?.closest(
+          'figure.doc-image-block, .doc-attachment, .doc-due, [contenteditable="false"]'
+        )
+      ) {
+        continue;
+      }
+      const start = tn === range.startContainer ? range.startOffset : 0;
+      const end = tn === range.endContainer ? range.endOffset : len;
+      if (end > start) {
+        slices.push({ node: tn, start, end });
+      }
+    }
+
+    if (slices.length === 0) return;
+    recordPreEditSelection();
+
+    const allHighlighted = slices.every((s) => Boolean(findAncestorMark(s.node, root)));
+    const affectedBlocks = new Set<HTMLElement>();
+    let firstTarget: Text | null = null;
+    let lastTarget: Text | null = null;
+
+    for (const slice of slices) {
+      let targetNode = slice.node;
+      const fullLen = (targetNode.nodeValue || '').length;
+      if (slice.end < fullLen) {
+        targetNode.splitText(slice.end);
+      }
+      if (slice.start > 0) {
+        targetNode = targetNode.splitText(slice.start);
+      }
+
+      const blk = findEditableBlock(targetNode, root);
+      if (blk) affectedBlocks.add(blk);
+
+      if (allHighlighted) {
+        const markEl = findAncestorMark(targetNode, root);
+        if (markEl) {
+          const beforeRange = document.createRange();
+          beforeRange.selectNodeContents(markEl);
+          beforeRange.setEndBefore(targetNode);
+          const beforeFrag = beforeRange.extractContents();
+          if ((beforeFrag.textContent || '').length > 0) {
+            const beforeMark = document.createElement('mark');
+            beforeMark.appendChild(beforeFrag);
+            markEl.before(beforeMark);
+          }
+
+          const afterRange = document.createRange();
+          afterRange.selectNodeContents(markEl);
+          afterRange.setStartAfter(targetNode);
+          const afterFrag = afterRange.extractContents();
+          if ((afterFrag.textContent || '').length > 0) {
+            const afterMark = document.createElement('mark');
+            afterMark.appendChild(afterFrag);
+            markEl.after(afterMark);
+          }
+
+          unwrapInlineElement(markEl);
+        }
+      } else if (!findAncestorMark(targetNode, root)) {
+        const markEl = document.createElement('mark');
+        targetNode.before(markEl);
+        markEl.appendChild(targetNode);
+      }
+
+      if (!firstTarget) firstTarget = targetNode;
+      lastTarget = targetNode;
+    }
+
+    affectedBlocks.forEach((blk) => mergeAdjacentMarks(blk));
+
+    if (firstTarget && lastTarget && firstTarget.isConnected && lastTarget.isConnected) {
+      try {
+        const restored = document.createRange();
+        restored.setStart(firstTarget, 0);
+        restored.setEnd(lastTarget, (lastTarget.nodeValue || '').length);
+        sel.removeAllRanges();
+        sel.addRange(restored);
+      } catch {
+        // Ignore transient range bounds mismatch
+      }
+    }
+
+    emitMarkdownFromDom({
+      label: allHighlighted ? 'Remove highlight' : 'Highlight',
+      coalesceKey: null,
+    });
+    refreshSelectionToolbarState();
+  };
+
   const replaceSliceInTextNode = (
     textNode: Text,
     startOffset: number,
@@ -2741,7 +2921,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       const liTaskMatch = prefix.match(/^\s*(?:[-*+•]\s*)*\[([ /?xX])?\]\s$/);
       if (liTaskMatch) {
         const ch = (liTaskMatch[1] || ' ').toLowerCase();
-        const st: TaskStatus = ch === 'x' ? 'done' : ch === '/' ? 'doing' : ch === '?' ? 'waiting' : 'todo';
+        const st: TaskStatus = ch === 'x' ? 'done' : 'todo';
         return stripPrefixAndConvert(() => {
           const p = document.createElement('p');
           p.className = 'doc-task';
@@ -2789,7 +2969,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       const indentSpaces = (m?.[1] || '').replace(/\t/g, '  ').length;
       const indentLvl = Math.min(MAX_LIST_INDENT, Math.ceil(indentSpaces / 2));
       const ch = (m?.[2] || ' ').toLowerCase();
-      const st: TaskStatus = ch === 'x' ? 'done' : ch === '/' ? 'doing' : ch === '?' ? 'waiting' : 'todo';
+      const st: TaskStatus = ch === 'x' ? 'done' : 'todo';
       return stripPrefixAndConvert(() => {
         const p = document.createElement('p');
         p.className = 'doc-task';
@@ -3169,6 +3349,12 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
   const handleDocKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const root = docRef.current;
     const sel = window.getSelection();
+
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
+      e.preventDefault();
+      toggleHighlightSelection();
+      return;
+    }
 
     if (autocomplete?.kind === 'date') {
       if (e.key === 'Escape') {
@@ -4089,6 +4275,18 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
                 }}
               >
                 <Strikethrough size={14} />
+              </button>
+              <button
+                type="button"
+                className={`doc-fmt-btn doc-fmt-highlight ${activeFormat.highlight ? 'active' : ''}`}
+                title={`Highlight (${IS_MAC_PLATFORM ? '⇧⌘H' : 'Ctrl+Shift+H'})`}
+                aria-label="Highlight selected text"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  toggleHighlightSelection();
+                }}
+              >
+                <Highlighter size={14} />
               </button>
 
               <span className="doc-ribbon-sep" />
