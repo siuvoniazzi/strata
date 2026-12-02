@@ -584,7 +584,7 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
               ) : (
                 <div className="timeline-entries">
                   {timelineEntries.map((entry, idx) => {
-                    const { note, reasons, snippet } = entry.match;
+                    const { note, snippet } = entry.match;
                     const client = note.clientId
                       ? directory.clients.find((c) => c.id === note.clientId)
                       : undefined;
@@ -720,9 +720,6 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
                               )}
 
                               <div className="timeline-card-footer">
-                                <span className="timeline-reasons" title={reasons.join(' · ')}>
-                                  {reasons.slice(0, 2).join(' · ')}
-                                </span>
                                 <div className="timeline-card-actions">
                                   <button
                                     type="button"

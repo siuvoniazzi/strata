@@ -2882,19 +2882,10 @@ textarea {
 .timeline-card-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 6px;
   padding-top: 2px;
   border-top: 1px solid var(--border-subtle);
-}
-
-.timeline-reasons {
-  font-size: 10.5px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
 }
 
 .timeline-card-actions {
