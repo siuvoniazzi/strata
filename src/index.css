@@ -1682,7 +1682,6 @@ textarea {
 .word-doc-body ol {
   padding-left: 28px;
   list-style: none;
-  counter-reset: ol-d0 0 ol-d1 0 ol-d2 0 ol-d3 0 ol-d4 0 ol-d5 0 ol-d6 0;
 }
 
 .word-doc-body li {
@@ -1695,6 +1694,7 @@ textarea {
 }
 
 .word-doc-body ol > li::before {
+  content: attr(data-ol-marker);
   position: absolute;
   right: calc(100% + 7px);
   top: 0;
@@ -1751,64 +1751,6 @@ textarea {
 .word-doc-body ul > li[data-indent='5'],
 .word-doc-body ul > li[data-indent='6'] {
   list-style-type: square;
-}
-
-/* Depth-independent numbered list counters: 1. -> a) -> i. -> 1. -> a) -> i. -> 1. */
-.word-doc-body ol > li:not([data-indent]),
-.word-doc-body ol > li[data-indent='0'] {
-  counter-increment: ol-d0;
-  counter-reset: ol-d1 0 ol-d2 0 ol-d3 0 ol-d4 0 ol-d5 0 ol-d6 0;
-}
-.word-doc-body ol > li:not([data-indent])::before,
-.word-doc-body ol > li[data-indent='0']::before {
-  content: counter(ol-d0, decimal) '.';
-}
-
-.word-doc-body ol > li[data-indent='1'] {
-  counter-increment: ol-d1;
-  counter-reset: ol-d2 0 ol-d3 0 ol-d4 0 ol-d5 0 ol-d6 0;
-}
-.word-doc-body ol > li[data-indent='1']::before {
-  content: counter(ol-d1, lower-alpha) ')';
-}
-
-.word-doc-body ol > li[data-indent='2'] {
-  counter-increment: ol-d2;
-  counter-reset: ol-d3 0 ol-d4 0 ol-d5 0 ol-d6 0;
-}
-.word-doc-body ol > li[data-indent='2']::before {
-  content: counter(ol-d2, lower-roman) '.';
-}
-
-.word-doc-body ol > li[data-indent='3'] {
-  counter-increment: ol-d3;
-  counter-reset: ol-d4 0 ol-d5 0 ol-d6 0;
-}
-.word-doc-body ol > li[data-indent='3']::before {
-  content: counter(ol-d3, decimal) '.';
-}
-
-.word-doc-body ol > li[data-indent='4'] {
-  counter-increment: ol-d4;
-  counter-reset: ol-d5 0 ol-d6 0;
-}
-.word-doc-body ol > li[data-indent='4']::before {
-  content: counter(ol-d4, lower-alpha) ')';
-}
-
-.word-doc-body ol > li[data-indent='5'] {
-  counter-increment: ol-d5;
-  counter-reset: ol-d6 0;
-}
-.word-doc-body ol > li[data-indent='5']::before {
-  content: counter(ol-d5, lower-roman) '.';
-}
-
-.word-doc-body ol > li[data-indent='6'] {
-  counter-increment: ol-d6;
-}
-.word-doc-body ol > li[data-indent='6']::before {
-  content: counter(ol-d6, decimal) '.';
 }
 
 .word-doc-body blockquote {

@@ -65,6 +65,7 @@ import {
   isSafeExternalUrl,
   markdownToHtml,
   sanitizePastedHtml,
+  syncOrderedListMarkers,
 } from '../utils/docSerializer';
 import {
   createAssetObjectUrl,
@@ -1124,6 +1125,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       el.innerHTML = markdownToHtml(note.body, directory.people, note.id);
       lastSyncedNoteIdRef.current = note.id;
       lastEmittedMarkdownRef.current = note.body;
+      syncOrderedListMarkers(el);
       syncEmptyAttr();
     }
   }, [note.id, note.body, rawMode, directory.people, syncEmptyAttr]);
@@ -1151,6 +1153,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
           sel.addRange(r);
         }
       }
+      syncOrderedListMarkers(el);
       syncEmptyAttr();
       const md = domToMarkdown(el);
       if (md !== lastEmittedMarkdownRef.current) {

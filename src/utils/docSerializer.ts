@@ -316,6 +316,100 @@ function getIndentLevelFromWhitespace(rawIndent?: string | null): number {
   return Math.min(MAX_LIST_INDENT, Math.ceil(spaces / 2));
 }
 
+function formatLowerAlpha(n: number): string {
+  let num = Math.max(1, n);
+  let out = '';
+  while (num > 0) {
+    num--;
+    out = String.fromCharCode(97 + (num % 26)) + out;
+    num = Math.floor(num / 26);
+  }
+  return out;
+}
+
+function formatLowerRoman(n: number): string {
+  const numerals: ReadonlyArray<readonly [number, string]> = [
+    [1000, 'm'],
+    [900, 'cm'],
+    [500, 'd'],
+    [400, 'cd'],
+    [100, 'c'],
+    [90, 'xc'],
+    [50, 'l'],
+    [40, 'xl'],
+    [10, 'x'],
+    [9, 'ix'],
+    [5, 'v'],
+    [4, 'iv'],
+    [1, 'i'],
+  ];
+  let rem = Math.max(1, n);
+  let out = '';
+  for (const [val, sym] of numerals) {
+    while (rem >= val) {
+      out += sym;
+      rem -= val;
+    }
+  }
+  return out;
+}
+
+export function formatOrderedListMarker(depth: number, count: number): string {
+  const mod = ((depth % 3) + 3) % 3;
+  if (mod === 0) return `${count}.`;
+  if (mod === 1) return `${formatLowerAlpha(count)})`;
+  return `${formatLowerRoman(count)}.`;
+}
+
+/**
+ * Deterministically stamps `data-ol-marker` onto every `<ol> > <li>` based on its indent depth,
+ * resetting deeper levels whenever a parent level increments (1. -> a) -> i. -> 1.).
+ */
+export function syncOrderedListMarkers(root: HTMLElement): void {
+  root.querySelectorAll('ul > li[data-ol-marker]').forEach((li) => {
+    li.removeAttribute('data-ol-marker');
+  });
+
+  const syncList = (ol: HTMLElement, baseDepth: number) => {
+    const countsByDepth: Record<number, number> = {};
+    Array.from(ol.children).forEach((child) => {
+      const el = child as HTMLElement;
+      const tag = el.tagName.toUpperCase();
+      if (tag === 'OL') {
+        syncList(el, baseDepth + 1);
+        return;
+      }
+      if (tag !== 'LI') return;
+
+      const attrIndent = parseInt(el.getAttribute('data-indent') || '0', 10);
+      const depth = Math.min(
+        MAX_LIST_INDENT,
+        baseDepth + (Number.isFinite(attrIndent) && attrIndent > 0 ? attrIndent : 0)
+      );
+      countsByDepth[depth] = (countsByDepth[depth] || 0) + 1;
+      for (const k of Object.keys(countsByDepth)) {
+        if (Number(k) > depth) delete countsByDepth[Number(k)];
+      }
+      const marker = formatOrderedListMarker(depth, countsByDepth[depth]);
+      if (el.getAttribute('data-ol-marker') !== marker) {
+        el.setAttribute('data-ol-marker', marker);
+      }
+
+      Array.from(el.children).forEach((sub) => {
+        if ((sub as HTMLElement).tagName.toUpperCase() === 'OL') {
+          syncList(sub as HTMLElement, depth + 1);
+        }
+      });
+    });
+  };
+
+  root.querySelectorAll('ol').forEach((ol) => {
+    if (!ol.parentElement?.closest('ol')) {
+      syncList(ol as HTMLElement, 0);
+    }
+  });
+}
+
 function renderBlockInlineHtml(text: string, knownPeople: Person[], noteId?: string): string {
   const html = inlineMarkdownToHtml(text, knownPeople, noteId);
   if (!html) return '';
@@ -427,12 +521,18 @@ export function markdownToHtml(
     // 4. Consecutive Numbered List
     if (isOrderedLine(line)) {
       const items: string[] = [];
+      const countsByDepth: Record<number, number> = {};
       while (i < lines.length && isOrderedLine(lines[i])) {
         const m = lines[i].match(/^([ \t]*)\d+[.)](?:\s+(.*)|\s*)$/);
         const indent = m ? getIndentLevelFromWhitespace(m[1]) : 0;
         const indentAttr = indent > 0 ? ` data-indent="${indent}"` : '';
+        countsByDepth[indent] = (countsByDepth[indent] || 0) + 1;
+        for (const k of Object.keys(countsByDepth)) {
+          if (Number(k) > indent) delete countsByDepth[Number(k)];
+        }
+        const marker = formatOrderedListMarker(indent, countsByDepth[indent]);
         const itemHtml = renderBlockInlineHtml(m && m[2] ? m[2] : '', knownPeople, noteId);
-        items.push(`<li${indentAttr}>${itemHtml || '<br>'}</li>`);
+        items.push(`<li${indentAttr} data-ol-marker="${escAttr(marker)}">${itemHtml || '<br>'}</li>`);
         i++;
       }
       htmlBlocks.push(`<ol>${items.join('')}</ol>`);
