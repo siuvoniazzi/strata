@@ -207,6 +207,12 @@ export interface AiStructureProposal {
   privacyReport?: AiPrivacyReport;
 }
 
+export interface TimelineMatchParams {
+  people: boolean;
+  topics: boolean;
+  title: boolean;
+}
+
 export interface RelatedNoteMatch {
   note: Note;
   score: number;
@@ -216,6 +222,7 @@ export interface RelatedNoteMatch {
     directLink: 'mutual' | 'outgoing' | 'incoming' | null;
     people: string[];
     labels: string[];
+    titleTerms: string[];
   };
 }
 

@@ -137,19 +137,59 @@ function stripPulledProvenanceCitations(body: string): string {
  * 2. Open carry-forward Tasks that themselves match the active note's #labels, people, or direct [[note link]]
  * 3. Prior Decisions that themselves match the active note's #labels, people, or direct [[note link]]
  */
+const TITLE_STOP_WORDS = new Set([
+  'untitled', 'document', 'weekly', 'daily', 'monthly', 'update', 'review',
+  'session', 'working', 'follow', 'followup', 'check', 'checkin', 'catchup',
+  'status', 'summary', 'briefing', 'report', 'general', 'misc', 'draft',
+  'besprechung', 'notiz', 'notizen', 'protokoll', 'termin', 'wöchentlich',
+  'täglich', 'aktuell', 'stand', 'thema', 'und', 'mit', 'für', 'von', 'der',
+  'die', 'das', 'den', 'dem', 'ein', 'eine', 'einer', 'zum', 'zur', 'bei',
+  'über', 'aus', 'nach',
+]);
+
+function extractTitleMatchTokens(title: string): string[] {
+  if (!title) return [];
+  const cleaned = title
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target: string, alias?: string) => alias || target)
+    .replace(/@\[([^\]]+)\]/g, ' ')
+    .replace(/(?:^|[\s(])#[\p{L}][\p{L}\p{N}_-]*/gu, ' ')
+    .replace(/\b\d{4}(?:-\d{2}-\d{2})?\b/g, ' ');
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const tok of tokenizeUnicode(cleaned)) {
+    if (TITLE_STOP_WORDS.has(tok) || /^\d+$/.test(tok)) continue;
+    if (!seen.has(tok)) {
+      seen.add(tok);
+      out.push(tok);
+    }
+  }
+  return out;
+}
+
 export function computeContextRadar(
   activeNote: Note,
   allNotes: Note[],
-  directory: WorkspaceDirectory
+  directory: WorkspaceDirectory,
+  matchParams?: {
+    people?: boolean;
+    topics?: boolean;
+    title?: boolean;
+  }
 ): {
   relatedNotes: RelatedNoteMatch[];
   carryForwardTasks: ParsedTask[];
   priorDecisions: ParsedDecision[];
 } {
+  const respectPeople = matchParams?.people !== false;
+  const respectTopics = matchParams?.topics !== false;
+  const respectTitle = matchParams?.title !== false;
+
   const activeLabels = new Set(collectNoteLabels(activeNote));
   const activePeopleList = collectNotePeople(activeNote, directory.people);
   const activePeople = new Set(activePeopleList.map((p) => p.toLowerCase()));
   const activeTitleNorm = activeNote.title.trim().toLowerCase();
+  const activeTitleTokenSet = new Set(extractTitleMatchTokens(activeNote.title));
   const activeOutgoingLinks = new Set(
     extractWikiLinkTitles(`${activeNote.title}\n${activeNote.body}`)
   );
@@ -192,7 +232,7 @@ export function computeContextRadar(
     const candidateLinksToActive = Boolean(
       activeTitleNorm && candOutgoingLinks.has(activeTitleNorm)
     );
-    const hasDirectLink = activeLinksToCandidate || candidateLinksToActive;
+    const hasDirectLink = respectTitle && (activeLinksToCandidate || candidateLinksToActive);
 
     if (hasDirectLink) {
       score += activeLinksToCandidate && candidateLinksToActive ? 50 : 42;
@@ -206,21 +246,35 @@ export function computeContextRadar(
     }
 
     const candPeople = collectNotePeople(candidate, directory.people);
-    const sharedPeople = candPeople.filter((p) => activePeople.has(p.toLowerCase()));
+    const allSharedPeople = candPeople.filter((p) => activePeople.has(p.toLowerCase()));
+    const sharedPeople = respectPeople ? allSharedPeople : [];
     if (sharedPeople.length > 0) {
       score += Math.min(36, sharedPeople.length * 16);
       reasons.push(`People: ${sharedPeople.slice(0, 2).join(', ')}`);
     }
 
     const candLabels = collectNoteLabels(candidate);
-    const sharedLabels = candLabels.filter((l) => activeLabels.has(l));
+    const allSharedLabels = candLabels.filter((l) => activeLabels.has(l));
+    const sharedLabels = respectTopics ? allSharedLabels : [];
     if (sharedLabels.length > 0) {
       score += Math.min(36, sharedLabels.length * 16);
       reasons.push(`#${sharedLabels.slice(0, 2).join(', #')}`);
     }
 
+    const candTitleTokens = extractTitleMatchTokens(candidate.title);
+    const sharedTitleTerms = respectTitle
+      ? candTitleTokens.filter((tok) => activeTitleTokenSet.has(tok))
+      : [];
+    if (sharedTitleTerms.length > 0) {
+      score += Math.min(32, sharedTitleTerms.length * 14);
+      reasons.push(`Title: ${sharedTitleTerms.slice(0, 2).join(', ')}`);
+    }
+
     const hasExplicitMatch =
-      hasDirectLink || sharedPeople.length > 0 || sharedLabels.length > 0;
+      hasDirectLink ||
+      sharedPeople.length > 0 ||
+      sharedLabels.length > 0 ||
+      sharedTitleTerms.length > 0;
     if (!hasExplicitMatch) {
       continue;
     }
@@ -293,13 +347,15 @@ export function computeContextRadar(
 
     const snippetQueryTerms = [
       ...(candidateLinksToActive && activeTitleNorm ? [activeTitleNorm] : []),
+      ...sharedTitleTerms,
       ...sharedLabels,
       ...sharedPeople.map((p) => p.toLowerCase()),
       ...matchedTerms,
     ];
 
-    const directLinkMatch: 'mutual' | 'outgoing' | 'incoming' | null =
-      activeLinksToCandidate && candidateLinksToActive
+    const directLinkMatch: 'mutual' | 'outgoing' | 'incoming' | null = !respectTitle
+      ? null
+      : activeLinksToCandidate && candidateLinksToActive
         ? 'mutual'
         : activeLinksToCandidate
           ? 'outgoing'
@@ -316,6 +372,7 @@ export function computeContextRadar(
         directLink: directLinkMatch,
         people: sharedPeople,
         labels: sharedLabels,
+        titleTerms: sharedTitleTerms,
       },
     });
   }

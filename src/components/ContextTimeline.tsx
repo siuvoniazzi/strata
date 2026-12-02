@@ -16,6 +16,7 @@ import {
   Send,
   SlidersHorizontal,
   Sparkles,
+  Type,
   User,
   X,
 } from 'lucide-react';
@@ -28,6 +29,7 @@ import type {
   ParsedTask,
   RelatedNoteMatch,
   TaskStatus,
+  TimelineMatchParams,
   WorkspaceDirectory,
 } from '../types';
 import {
@@ -59,6 +61,13 @@ import { RichMarkdown } from './RichMarkdown';
 const TASK_STATUS_CYCLE: TaskStatus[] = ['todo', 'done'];
 const DECISION_STATUS_CYCLE: DecisionStatus[] = ['agreed', 'proposed', 'superseded'];
 const TIMELINE_MIN_MATCHES_KEY = 'strata.timelineMinMatches.v1';
+const TIMELINE_MATCH_PARAMS_KEY = 'strata.timelineMatchParams.v1';
+
+const DEFAULT_MATCH_PARAMS: TimelineMatchParams = {
+  people: true,
+  topics: true,
+  title: true,
+};
 
 function loadTimelineMinMatches(): number {
   try {
@@ -70,9 +79,24 @@ function loadTimelineMinMatches(): number {
   }
 }
 
+function loadTimelineMatchParams(): TimelineMatchParams {
+  try {
+    const raw = localStorage.getItem(TIMELINE_MATCH_PARAMS_KEY);
+    if (!raw) return DEFAULT_MATCH_PARAMS;
+    const parsed = JSON.parse(raw) as Partial<TimelineMatchParams>;
+    return {
+      people: parsed.people !== false,
+      topics: parsed.topics !== false,
+      title: parsed.title !== false,
+    };
+  } catch {
+    return DEFAULT_MATCH_PARAMS;
+  }
+}
+
 function countMatchCriteria(match: RelatedNoteMatch): number {
-  const { directLink, people, labels } = match.matchedBy;
-  return (directLink ? 1 : 0) + people.length + labels.length;
+  const { directLink, people, labels, titleTerms } = match.matchedBy;
+  return (directLink ? 1 : 0) + people.length + labels.length + titleTerms.length;
 }
 
 interface ContextTimelineProps {
@@ -241,9 +265,33 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
     privacyReport?: AiPrivacyReport;
   } | null>(null);
 
+  const [matchParams, setMatchParams] = useState<TimelineMatchParams>(loadTimelineMatchParams);
+  const hasAnyMatchParam = matchParams.people || matchParams.topics || matchParams.title;
+
+  const handleToggleMatchParam = (key: keyof TimelineMatchParams, enabled: boolean) => {
+    setMatchParams((prev) => {
+      const next = { ...prev, [key]: enabled };
+      try {
+        localStorage.setItem(TIMELINE_MATCH_PARAMS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage write errors
+      }
+      return next;
+    });
+  };
+
+  const handleEnableAllMatchParams = () => {
+    setMatchParams(DEFAULT_MATCH_PARAMS);
+    try {
+      localStorage.setItem(TIMELINE_MATCH_PARAMS_KEY, JSON.stringify(DEFAULT_MATCH_PARAMS));
+    } catch {
+      // Ignore storage write errors
+    }
+  };
+
   const radar = useMemo(
-    () => computeContextRadar(activeNote, allNotes, directory),
-    [activeNote, allNotes, directory]
+    () => computeContextRadar(activeNote, allNotes, directory, matchParams),
+    [activeNote, allNotes, directory, matchParams]
   );
 
   const currentItems = useMemo(
@@ -709,6 +757,44 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
             />
             <span className="timeline-slider-bound">{sliderMax}</span>
           </div>
+          <div className="timeline-match-params" role="group" aria-label="Match parameters">
+            <label
+              className={`timeline-param-check ${matchParams.people ? 'is-active' : ''}`}
+              title="Match notes sharing @people or participants"
+            >
+              <input
+                type="checkbox"
+                checked={matchParams.people}
+                onChange={(e) => handleToggleMatchParam('people', e.target.checked)}
+              />
+              <User size={10.5} />
+              <span>People</span>
+            </label>
+            <label
+              className={`timeline-param-check ${matchParams.topics ? 'is-active' : ''}`}
+              title="Match notes sharing #topics (hashtags)"
+            >
+              <input
+                type="checkbox"
+                checked={matchParams.topics}
+                onChange={(e) => handleToggleMatchParam('topics', e.target.checked)}
+              />
+              <Hash size={10.5} />
+              <span>Topics</span>
+            </label>
+            <label
+              className={`timeline-param-check ${matchParams.title ? 'is-active' : ''}`}
+              title="Match notes sharing title keywords or [[title]] links"
+            >
+              <input
+                type="checkbox"
+                checked={matchParams.title}
+                onChange={(e) => handleToggleMatchParam('title', e.target.checked)}
+              />
+              <Type size={10.5} />
+              <span>Title</span>
+            </label>
+          </div>
         </div>
       )}
 
@@ -739,7 +825,23 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
               </div>
 
               {timelineEntries.length === 0 ? (
-                totalRelatedCount > 0 ? (
+                !hasAnyMatchParam ? (
+                  <div className="timeline-empty-state">
+                    <SlidersHorizontal size={18} className="timeline-empty-icon" />
+                    <div className="timeline-empty-title">No match parameters selected</div>
+                    <p className="timeline-empty-desc">
+                      Enable <strong>People</strong>, <strong>Topics</strong>, or{' '}
+                      <strong>Title</strong> above to surface related notes on the timeline.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-soft timeline-empty-reset-btn"
+                      onClick={handleEnableAllMatchParams}
+                    >
+                      Enable all
+                    </button>
+                  </div>
+                ) : totalRelatedCount > 0 ? (
                   <div className="timeline-empty-state">
                     <SlidersHorizontal size={18} className="timeline-empty-icon" />
                     <div className="timeline-empty-title">
@@ -763,9 +865,9 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
                     <Clock size={18} className="timeline-empty-icon" />
                     <div className="timeline-empty-title">No related notes on timeline yet</div>
                     <p className="timeline-empty-desc">
-                      Add a <strong>#label</strong>, <strong>@person</strong>, or{' '}
-                      <strong>[[note link]]</strong> — qualifying past notes will flow up to their
-                      creation point here.
+                      Add a <strong>#topic</strong>, <strong>@person</strong>,{' '}
+                      <strong>title keyword</strong>, or <strong>[[note link]]</strong> — qualifying
+                      past notes will flow up to their creation point here.
                     </p>
                   </div>
                 )
@@ -929,11 +1031,21 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
                                     type="button"
                                     className="pill pill-label timeline-pill timeline-match-pill"
                                     onClick={() => onSelectLabel?.(label)}
-                                    title={`Matched by shared label: #${label}`}
+                                    title={`Matched by shared topic: #${label}`}
                                   >
                                     <Hash size={10} />
                                     <span>{label}</span>
                                   </button>
+                                ))}
+                                {matchedBy.titleTerms.map((term) => (
+                                  <span
+                                    key={`match-t-${term}`}
+                                    className="pill pill-title timeline-pill timeline-match-pill"
+                                    title={`Matched by shared title keyword: "${term}"`}
+                                  >
+                                    <Type size={10} />
+                                    <span>{term}</span>
+                                  </span>
                                 ))}
                               </div>
 
