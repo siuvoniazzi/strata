@@ -6,6 +6,7 @@ import type {
   WorkspaceDirectory,
 } from '../types';
 import {
+  extractHighlightedPassages,
   extractInlineLabels,
   extractInlineMentions,
   extractWikiLinkTitles,
@@ -13,6 +14,7 @@ import {
   isDailyBriefingNote,
   parseNoteItems,
   resolveKnownPersonName,
+  stripMarkdownFormatting,
 } from './markdown';
 
 const STOP_WORDS = new Set([
@@ -31,41 +33,72 @@ export function tokenizeUnicode(text: string): string[] {
 }
 
 function buildSnippetAroundTerms(body: string, queryTerms: string[]): string {
-  const cleanLines = body
+  const noteHighlights = extractHighlightedPassages(body)
+    .map((h) => stripMarkdownFormatting(h))
+    .filter(Boolean);
+
+  const lineEntries = body
     .split('\n')
     .filter((l) => !/^\s*(?:---+|\*\*\*+|___+)\s*$/.test(l))
-    .map((l) =>
-      l
+    .map((rawLine) => {
+      const lineHighlights = extractHighlightedPassages(rawLine)
+        .map((h) => stripMarkdownFormatting(h).toLowerCase())
+        .filter(Boolean);
+      const text = rawLine
         .replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt: string) => {
           const cleanAlt = (alt || '').split('|')[0].trim();
           return cleanAlt ? `[Image: ${cleanAlt}]` : '[Image]';
         })
         .replace(/^\s*[-*+•]\s*\[(?:[ /?xX]|D(?::[a-z]+)?)\]\s*/i, '')
         .replace(/^\s*(?:[-*+•#>]+|\d+[.)])\s*/, '')
-        .trim()
-    )
-    .filter((l) => l.length > 6);
+        .replace(/==(?!=)((?:(?!==)[^\n])+?)==/g, '$1')
+        .trim();
+      return { text, lineHighlights };
+    })
+    .filter((entry) => entry.text.length > 6);
 
-  if (cleanLines.length === 0) return 'No body content yet.';
+  if (lineEntries.length === 0) return 'No body content yet.';
 
   if (queryTerms.length > 0) {
-    let bestLine = cleanLines[0];
-    let bestHits = -1;
-    for (const line of cleanLines) {
-      const lower = line.toLowerCase();
-      let hits = 0;
+    let bestLine = lineEntries[0].text;
+    let bestScore = -1;
+    for (const entry of lineEntries) {
+      const lower = entry.text.toLowerCase();
+      let termHits = 0;
+      let highlightHits = 0;
       for (const t of queryTerms) {
-        if (lower.includes(t)) hits++;
+        if (lower.includes(t)) termHits++;
+        if (entry.lineHighlights.some((h) => h.includes(t))) highlightHits++;
       }
-      if (hits > bestHits) {
-        bestHits = hits;
-        bestLine = line;
+      const score =
+        termHits * 10 +
+        highlightHits * 15 +
+        (termHits > 0 && entry.lineHighlights.length > 0 ? 5 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        bestLine = entry.text;
       }
+    }
+    if (bestScore === 0 && noteHighlights.length > 0) {
+      const joinedHighlights = noteHighlights.slice(0, 2).join(' — ');
+      return joinedHighlights.length > 165
+        ? joinedHighlights.slice(0, 162) + '…'
+        : joinedHighlights;
     }
     return bestLine.length > 165 ? bestLine.slice(0, 162) + '…' : bestLine;
   }
 
-  const joined = cleanLines.slice(0, 2).join(' — ');
+  if (noteHighlights.length > 0) {
+    const joinedHighlights = noteHighlights.slice(0, 2).join(' — ');
+    return joinedHighlights.length > 165
+      ? joinedHighlights.slice(0, 162) + '…'
+      : joinedHighlights;
+  }
+
+  const joined = lineEntries
+    .slice(0, 2)
+    .map((e) => e.text)
+    .join(' — ');
   return joined.length > 165 ? joined.slice(0, 162) + '…' : joined;
 }
 
@@ -318,10 +351,14 @@ export function localAskWorkspace(
   const scored = sourceNotes
     .map((note) => {
       const fullText = `${note.title} ${note.participants.join(' ')} ${getAllNoteLabels(note).join(' ')} ${note.body}`.toLowerCase();
+      const highlightedText = extractHighlightedPassages(note.body)
+        .map((h) => stripMarkdownFormatting(h).toLowerCase())
+        .join(' ');
       let score = 0;
       for (const tok of qTokens) {
         if (fullText.includes(tok)) score += 10;
         if (note.title.toLowerCase().includes(tok)) score += 8;
+        if (highlightedText && highlightedText.includes(tok)) score += 14;
       }
       for (const c of directory.clients) {
         if (qLower.includes(c.name.toLowerCase()) && note.clientId === c.id) score += 25;
@@ -406,6 +443,22 @@ export function buildDeterministicExecutiveBrief(params: {
   const agreed = decisions.filter((d) => d.status === 'agreed');
   const proposed = decisions.filter((d) => d.status === 'proposed');
 
+  const highlightedTakeaways: Array<{ noteTitle: string; noteDate: string; text: string }> = [];
+  for (const n of notes) {
+    const passages = extractHighlightedPassages(n.body)
+      .map((h) => stripMarkdownFormatting(h))
+      .filter(Boolean);
+    for (const text of passages) {
+      highlightedTakeaways.push({
+        noteTitle: n.title || 'Untitled Note',
+        noteDate: n.date,
+        text,
+      });
+      if (highlightedTakeaways.length >= 6) break;
+    }
+    if (highlightedTakeaways.length >= 6) break;
+  }
+
   const lines: string[] = [
     `# ${heading}`,
     `Generated: ${new Date().toISOString().slice(0, 10)} · Coverage: ${notes.length} note(s), ${decisions.length} decision(s), ${tasks.length} task(s)`,
@@ -414,6 +467,13 @@ export function buildDeterministicExecutiveBrief(params: {
     `- **Decisions:** ${agreed.length} agreed, ${proposed.length} proposed across recent sessions.`,
     `- **Action Execution:** ${openTasks.length} open task(s) (${openTasks.filter((t) => t.priority === 'high').length} high priority) and ${doneTasks.length} completed.`,
   ];
+
+  if (highlightedTakeaways.length > 0) {
+    lines.push('', '## Highlighted Key Points');
+    for (const item of highlightedTakeaways) {
+      lines.push(`- ==${item.text}== (Source: [[${item.noteTitle}]], ${item.noteDate})`);
+    }
+  }
 
   if (decisions.length > 0) {
     lines.push('', '## Key Decisions');

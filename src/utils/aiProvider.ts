@@ -20,6 +20,7 @@ import {
 import { buildDeterministicExecutiveBrief, localAskWorkspace } from './contextEngine';
 import {
   detectUnlinkedPeopleInText,
+  extractHighlightedPassages,
   extractInlineLabels,
   extractInlineMentions,
   formatPersonMention,
@@ -186,6 +187,34 @@ async function sendRawLlmHttpRequest(
   throw new Error('Unsupported AI provider');
 }
 
+const HIGHLIGHT_PRIORITY_SYSTEM_INSTRUCTION =
+  'PRIORITY SIGNAL — HIGHLIGHTED TEXT: Text wrapped in ==double equals== (or listed under "User-Highlighted Key Points") was explicitly highlighted in yellow by the user as higher-importance content than regular unhighlighted text. Always weight highlighted passages above regular text when summarizing, answering questions, synthesizing briefings, or prioritizing tasks and decisions. When outputting a restructured note body, preserve the user\'s ==...== highlight markers in place and do not copy any "User-Highlighted Key Points" prompt header into the note body.';
+
+/**
+ * Formats a note body for AI prompts so yellow-highlighted passages (`==...==`) are
+ * always surfaced at the top and never silently dropped when long notes are truncated.
+ */
+export function formatNoteBodyForAi(body: string, maxChars?: number): string {
+  const trimmed = (body || '').trim();
+  if (!trimmed) return '';
+
+  const highlights = extractHighlightedPassages(trimmed);
+  const slicedBody =
+    typeof maxChars === 'number' && maxChars > 0 && trimmed.length > maxChars
+      ? `${trimmed.slice(0, maxChars).trimEnd()}…`
+      : trimmed;
+
+  if (highlights.length === 0) {
+    return slicedBody;
+  }
+
+  const highlightHeader = `User-Highlighted Key Points (Higher Importance): ${highlights
+    .slice(0, 8)
+    .map((h) => `==${h}==`)
+    .join(' | ')}`;
+  return `${highlightHeader}\n${slicedBody}`;
+}
+
 export interface LlmPrivacyCallOptions {
   directory?: WorkspaceDirectory;
   notes?: Note[];
@@ -207,13 +236,17 @@ export async function callConfiguredLlmDetailed(
     throw new Error('Local deterministic engine active');
   }
 
+  const effectiveSystemPrompt = systemPrompt.includes('==double equals==')
+    ? systemPrompt
+    : `${systemPrompt.trim()}\n\n${HIGHLIGHT_PRIORITY_SYSTEM_INSTRUCTION}`;
+
   // Fail-closed: if pseudonymization is enabled and scrubbing throws, never send raw text externally
   const session = createAiPrivacySession({
     directory: privacyOptions?.directory,
     notes: privacyOptions?.notes,
     enabled: isAiPseudonymizationEnabled(config),
   });
-  const scrubbed = session.scrubPrompts(systemPrompt, userPrompt);
+  const scrubbed = session.scrubPrompts(effectiveSystemPrompt, userPrompt);
 
   const rawText = await sendRawLlmHttpRequest(
     scrubbed.systemPrompt,
@@ -404,11 +437,11 @@ export function buildLocalStructureProposal(note: Note, directory: WorkspaceDire
       const mentions = extractInlineMentions(rawTaskText, directory.people);
       const owner = mentions[0] || personWillPattern?.name || null;
       const dueDate = inferRelativeDueDate(rawTaskText, note.date);
-      const priority: TaskPriority | null = /\b(?:urgent|asap|critical|high priority|blocker|dringend)\b/i.test(
-        rawTaskText
-      )
-        ? 'high'
-        : null;
+      const priority: TaskPriority | null =
+        /\b(?:urgent|asap|critical|high priority|blocker|dringend)\b/i.test(rawTaskText) ||
+        extractHighlightedPassages(rawTaskText).length > 0
+          ? 'high'
+          : null;
 
       extractedTasks.push({
         text: rawTaskText,
@@ -439,11 +472,16 @@ export function buildLocalStructureProposal(note: Note, directory: WorkspaceDire
   if (!suggestedTitle || /^untitled/i.test(suggestedTitle)) {
     const clientName = directory.clients.find((c) => c.id === suggestedClientId)?.name;
     const projName = directory.projects.find((p) => p.id === suggestedProjectId)?.name;
+    const firstHighlight = extractHighlightedPassages(note.body)
+      .map((h) => stripMarkdownFormatting(h))
+      .find(Boolean);
     const firstTextLine = discussionLines.find((l) => !/^!\[[^\]]*\]\([^)]+\)$/.test(l.trim()));
     if (clientName && projName) {
       suggestedTitle = `${clientName} — ${projName} Sync`;
     } else if (clientName) {
       suggestedTitle = `${clientName} — Working Session`;
+    } else if (firstHighlight) {
+      suggestedTitle = firstHighlight.slice(0, 56);
     } else if (firstTextLine) {
       suggestedTitle = firstTextLine.replace(/^[-*#\s]+/, '').slice(0, 56);
     } else {
@@ -612,6 +650,15 @@ export async function generateStructureProposal(
         return meta ? `${p.name} (${meta})` : p.name;
       };
 
+      const highlightedPassages = extractHighlightedPassages(note.body);
+      const highlightMetaLine =
+        highlightedPassages.length > 0
+          ? `User-Highlighted Key Points (Higher Importance): ${highlightedPassages
+              .slice(0, 8)
+              .map((h) => `==${h}==`)
+              .join(' | ')}\n`
+          : '';
+
       const systemPrompt = `You are an executive note-structuring assistant. Return STRICT JSON matching this schema:
 {
   "suggestedTitle": "string",
@@ -621,16 +668,16 @@ export async function generateStructureProposal(
   "suggestedLabels": ["lowercase-tag"],
   "extractedTasks": [{"text": "string", "owner": "Full Name or null", "dueDate": "YYYY-MM-DD or null", "priority": "high|medium|low|null", "labels": []}],
   "extractedDecisions": [{"text": "string", "status": "agreed|proposed|superseded", "stakeholders": ["Full Name"], "rationale": "string or null", "labels": []}],
-  "restructuredBody": "Clean markdown using @[Full Name] for people, #tag for labels, '- [ ] Task @[Owner] due:YYYY-MM-DD' for tasks, and '- [D:agreed] Decision' or '- [D:proposed] Decision' for decisions. IMPORTANT: Every task and decision line MUST start at the beginning of a line with a single '- [ ] ' or '- [D:...] ' prefix (never double-bullet like '- - [ ]' or '• - [D:...]')."
+  "restructuredBody": "Clean markdown using @[Full Name] for people, #tag for labels, ==highlighted text== to preserve any user yellow highlights, '- [ ] Task @[Owner] due:YYYY-MM-DD' for tasks, and '- [D:agreed] Decision' or '- [D:proposed] Decision' for decisions. IMPORTANT: Every task and decision line MUST start at the beginning of a line with a single '- [ ] ' or '- [D:...] ' prefix (never double-bullet like '- - [ ]' or '• - [D:...]')."
 }
-Preserve the original language and factual precision of the note.`;
+Preserve the original language, factual precision, and any ==highlighted text== markers in the note.`;
 
       const userPrompt = `Known Clients: ${hintDir.clients.map((c) => c.name).join(', ') || 'None'}
 Known Projects: ${hintDir.projects.map(formatProjectHint).join(', ') || 'None'}
 Known People: ${hintDir.people.map(formatPersonHint).join(', ') || 'None'}
 Note Date: ${note.date}
 Current Title: ${note.title}
-Current Body:
+${highlightMetaLine}Current Body:
 ${note.body}`;
 
       const llmRes = await callConfiguredLlmDetailed(systemPrompt, userPrompt, config, {
@@ -705,7 +752,7 @@ export async function askWorkspaceWithAiOrFallback(
       const contextDump = localResult.citedNotes
         .map(
           (n) =>
-            `--- NOTE: [[${n.title || 'Untitled Note'}]] (Topic: ${n.title || 'Untitled Note'}, Date: ${n.date}) ---\n${n.body}`
+            `--- NOTE: [[${n.title || 'Untitled Note'}]] (Topic: ${n.title || 'Untitled Note'}, Date: ${n.date}) ---\n${formatNoteBodyForAi(n.body)}`
         )
         .join('\n\n');
 
@@ -756,7 +803,7 @@ export async function generateExecutiveBriefWithAiOrFallback(params: {
         .slice(0, 10)
         .map(
           (n) =>
-            `[[${n.title || 'Untitled Note'}]] (Topic: ${n.title || 'Untitled Note'}, ${n.date}):\n${n.body.slice(0, 1200)}`
+            `[[${n.title || 'Untitled Note'}]] (Topic: ${n.title || 'Untitled Note'}, ${n.date}):\n${formatNoteBodyForAi(n.body, 1200)}`
         )
         .join('\n\n');
 
@@ -781,7 +828,7 @@ export async function generateExecutiveBriefWithAiOrFallback(params: {
   });
 }
 
-const TIMELINE_SUMMARY_CACHE_KEY = 'strata.timelineNoteSummaries.v1';
+const TIMELINE_SUMMARY_CACHE_KEY = 'strata.timelineNoteSummaries.v2';
 const TIMELINE_SUMMARY_CACHE_MAX_ENTRIES = 250;
 
 export interface TimelineNoteSummary {
@@ -927,6 +974,10 @@ export function buildLocalTimelineSummary(
   if (!body) return '';
 
   const parsed = parseNoteItems(note, directory.people);
+  const highlightedPassages = extractHighlightedPassages(body)
+    .map((h) => cleanProseForSummary(h))
+    .filter((h) => h.length >= 4);
+
   const discussionLines: string[] = [];
 
   for (const rawLine of body.replace(/\r\n?/g, '\n').split('\n')) {
@@ -947,7 +998,12 @@ export function buildLocalTimelineSummary(
   }
 
   const parts: string[] = [];
-  if (discussionLines.length > 0) {
+  if (highlightedPassages.length > 0) {
+    parts.push(ensureSentenceEnding(truncateAtWordBoundary(highlightedPassages[0], 118)));
+    if (parts[0].length < 85 && highlightedPassages.length > 1) {
+      parts.push(ensureSentenceEnding(truncateAtWordBoundary(highlightedPassages[1], 80)));
+    }
+  } else if (discussionLines.length > 0) {
     parts.push(ensureSentenceEnding(truncateAtWordBoundary(discussionLines[0], 118)));
     if (
       parts[0].length < 85 &&
@@ -1093,11 +1149,11 @@ export async function summarizeTimelineNotesWithAiOrFallback(
         const systemPrompt = `You summarize related workspace notes for a compact side-panel Timeline.
 ${languageInstruction}
 Return STRICT JSON mapping each numbered note key ("1", "2", ...) to a concise 1–2 sentence plain-text summary (max 24 words / ~160 characters each).
-Focus on the core takeaway, key decision, or next step. Do NOT repeat the note title verbatim, do NOT use bullet points or Markdown formatting, and do NOT wrap values in extra quotes.`;
+Focus on the core takeaway, key decision, or next step—prioritizing any ==highlighted== passages. Do NOT repeat the note title verbatim, do NOT use bullet points or Markdown formatting, and do NOT wrap values in extra quotes.`;
 
         const userPrompt = batch
           .map((n, idx) => {
-            const snippetBody = n.body.trim().slice(0, 1400);
+            const snippetBody = formatNoteBodyForAi(n.body, 1400);
             return `[${idx + 1}] Title: ${n.title || 'Untitled'} (${n.date})\n${snippetBody}`;
           })
           .join('\n\n---\n\n');

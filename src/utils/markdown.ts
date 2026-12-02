@@ -78,6 +78,29 @@ export function stripMarkdownFormatting(text: string): string {
 }
 
 /**
+ * Extracts user-highlighted passages wrapped in `==highlighted text==` syntax (yellow highlighter),
+ * skipping fenced code blocks and inline code spans. Preserves order and deduplicates case-insensitively.
+ */
+export function extractHighlightedPassages(text: string): string[] {
+  if (!text || !text.includes('==')) return [];
+  const withoutCode = text.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]+`/g, ' ');
+  const seen = new Set<string>();
+  const results: string[] = [];
+  const regex = /==(?!=)((?:(?!==)[^\n])+?)==/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(withoutCode)) !== null) {
+    const cleaned = match[1].replace(/\s+/g, ' ').trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      results.push(cleaned);
+    }
+  }
+  return results;
+}
+
+/**
  * Extracts inline #labels from markdown text while ignoring headings (# Heading) and URLs.
  */
 export function extractInlineLabels(text: string): string[] {

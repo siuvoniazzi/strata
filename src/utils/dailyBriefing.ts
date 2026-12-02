@@ -11,6 +11,7 @@ import {
   AI_LANGUAGE_OPTIONS,
   callConfiguredLlmDetailed,
   formatAiEngineLabel,
+  formatNoteBodyForAi,
   getEffectiveAiLanguage,
   unwrapOuterMarkdownFence,
   withAiActivity,
@@ -33,6 +34,7 @@ import {
 } from './dailyRetro';
 import {
   computeNoteFilePath,
+  extractHighlightedPassages,
   extractInlineMentions,
   formatPersonMention,
   getAllNoteLabels,
@@ -194,6 +196,9 @@ export function computeDailyBriefingData(
       const ra = getNoteRetroFeedback(retroStore, a.id)?.rating === 'high' ? 0 : 1;
       const rb = getNoteRetroFeedback(retroStore, b.id)?.rating === 'high' ? 0 : 1;
       if (ra !== rb) return ra - rb;
+      const ha = extractHighlightedPassages(a.body).length > 0 ? 0 : 1;
+      const hb = extractHighlightedPassages(b.body).length > 0 ? 0 : 1;
+      if (ha !== hb) return ha - hb;
       return b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt);
     });
 
@@ -844,16 +849,41 @@ export function buildDeterministicDailyBriefing(
 
   // High-Signal Takeaways & Context Prep
   const contextBullets: string[] = [];
+  const surfacedNoteIds = new Set<string>();
   for (const hn of data.highSignalNotes.slice(0, 3)) {
+    surfacedNoteIds.add(hn.id);
     const fb = getNoteRetroFeedback(directory.dailyRetro, hn.id);
     const ctx = resolveItemProjectContext(hn, directory);
     const title = hn.title || copy.untitledNote;
-    const summaryText = fb?.comment
-      ? fb.comment
-      : stripMarkdownFormatting(hn.body).slice(0, 120).trimEnd();
+    const highlightedText = extractHighlightedPassages(hn.body)
+      .map((h) => stripMarkdownFormatting(h))
+      .filter(Boolean)
+      .join(' · ');
+    const rawFallback = highlightedText || stripMarkdownFormatting(hn.body);
+    const summaryText = fb?.comment ? fb.comment : rawFallback.slice(0, 120).trimEnd();
     contextBullets.push(
-      `- **★ [${ctx.fullLabel}] [[${title}]]** (${hn.date})${summaryText ? ` — ${summaryText}${summaryText.length >= 120 && !fb?.comment ? '…' : ''}` : ''}`
+      `- **★ [${ctx.fullLabel}] [[${title}]]** (${hn.date})${summaryText ? ` — ${summaryText}${rawFallback.length > 120 && !fb?.comment ? '…' : ''}` : ''}`
     );
+  }
+
+  if (contextBullets.length < 3) {
+    const highlightedRecentNotes = data.visibleRecentNotes
+      .filter((n) => !surfacedNoteIds.has(n.id) && extractHighlightedPassages(n.body).length > 0)
+      .slice(0, Math.min(2, 3 - contextBullets.length));
+    for (const note of highlightedRecentNotes) {
+      const ctx = resolveItemProjectContext(note, directory);
+      const title = note.title || copy.untitledNote;
+      const highlightedText = extractHighlightedPassages(note.body)
+        .map((h) => stripMarkdownFormatting(h))
+        .filter(Boolean)
+        .join(' · ');
+      const clipped = highlightedText.slice(0, 120).trimEnd();
+      if (clipped) {
+        contextBullets.push(
+          `- **[${ctx.fullLabel}] [[${title}]]** (${note.date}) — ==${clipped}${highlightedText.length > 120 ? '…' : ''}==`
+        );
+      }
+    }
   }
 
   for (const prep of data.signals.todayContextPrep.slice(0, 2)) {
@@ -1157,8 +1187,8 @@ export async function generateDailyBriefingWithAiOrFallback(
           const signalTag = fb?.rating === 'high' ? ' [★ HIGH SIGNAL]' : '';
           const commentLine = fb?.comment ? `\nUser Retro Takeaway: "${fb.comment}"` : '';
           const title = n.title || 'Untitled Note';
-          return `[[${title}]]${signalTag} (${n.date} · Project/Stream: ${ctx.fullLabel}):${commentLine}\n${n.body.slice(
-            0,
+          return `[[${title}]]${signalTag} (${n.date} · Project/Stream: ${ctx.fullLabel}):${commentLine}\n${formatNoteBodyForAi(
+            n.body,
             750
           )}`;
         })
@@ -1213,12 +1243,12 @@ Instead, keep your entire response under 170 words using ONLY these concise sect
 ### ${copy.executivePulseHeading} — ${humanDate}
 (2–3 crisp bullets honoring the user's Retro Steering Note first, summarizing today's true focus vs. parked horizons, and connecting cross-note priorities)
 ### ${copy.highSignalTakeawaysHeading}
-(1–3 bullets distilling insights from ★ HIGH SIGNAL notes, user retro comments, and active client/project momentum)
+(1–3 bullets distilling insights from ★ HIGH SIGNAL notes, ==highlighted== passages, user retro comments, and active client/project momentum)
 ### ${copy.watchlistSignalsHeading}
 (1–3 bullets highlighting batch follow-ups by @[Full Name], stalled/unassigned drift risks, or key decisions needing sign-off)
 
 IMPORTANT RULES:
-- Treat User Retro Steering Notes, ★ ratings, horizon buckets, and per-item User Retro Comments as ground-truth executive intent.
+- Treat User Retro Steering Notes, ★ ratings, ==highlighted text== (User-Highlighted Key Points), horizon buckets, and per-item User Retro Comments as ground-truth executive intent.
 - Always name the specific **Project** (e.g. **[Project Name]** or **Client › Project Name**) when referencing takeaways, risks, or follow-ups so the reader immediately knows which project each point belongs to.
 - Cite source notes inline using [[Exact Note Title]], people using @[Full Name], and themes using #label.
 - Never use raw "- [ ]" or "- [D:...]" checkbox syntax.`;
