@@ -14,6 +14,7 @@ import {
   Quote,
   RefreshCw,
   Send,
+  SlidersHorizontal,
   Sparkles,
   User,
   X,
@@ -57,6 +58,22 @@ import { RichMarkdown } from './RichMarkdown';
 
 const TASK_STATUS_CYCLE: TaskStatus[] = ['todo', 'done'];
 const DECISION_STATUS_CYCLE: DecisionStatus[] = ['agreed', 'proposed', 'superseded'];
+const TIMELINE_MIN_MATCHES_KEY = 'strata.timelineMinMatches.v1';
+
+function loadTimelineMinMatches(): number {
+  try {
+    const raw = localStorage.getItem(TIMELINE_MIN_MATCHES_KEY);
+    const parsed = raw ? Number.parseInt(raw, 10) : 1;
+    return Number.isFinite(parsed) && parsed >= 1 ? Math.min(10, parsed) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function countMatchCriteria(match: RelatedNoteMatch): number {
+  const { directLink, people, labels } = match.matchedBy;
+  return (directLink ? 1 : 0) + people.length + labels.length;
+}
 
 interface ContextTimelineProps {
   activeNote: Note;
@@ -234,12 +251,35 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
     [activeNote, directory.people]
   );
 
+  const [minMatches, setMinMatches] = useState<number>(loadTimelineMinMatches);
+
+  const handleChangeMinMatches = (nextVal: number) => {
+    const clamped = Math.max(1, Math.min(10, Math.round(nextVal)));
+    setMinMatches(clamped);
+    try {
+      localStorage.setItem(TIMELINE_MIN_MATCHES_KEY, String(clamped));
+    } catch {
+      // Ignore storage write errors
+    }
+  };
+
   const activeCreationMs = useMemo(() => getNoteCreationMs(activeNote), [activeNote]);
 
+  const totalRelatedCount = radar.relatedNotes.length;
+
+  const sliderMax = useMemo(() => {
+    let maxFound = 0;
+    for (const match of radar.relatedNotes) {
+      const count = countMatchCriteria(match);
+      if (count > maxFound) maxFound = count;
+    }
+    return Math.min(10, Math.max(3, minMatches, maxFound));
+  }, [radar.relatedNotes, minMatches]);
+
   const timelineEntries = useMemo<TimelineEntryData[]>(() => {
-    const sorted = [...radar.relatedNotes].sort(
-      (a, b) => getNoteCreationMs(b.note) - getNoteCreationMs(a.note)
-    );
+    const sorted = radar.relatedNotes
+      .filter((match) => countMatchCriteria(match) >= minMatches)
+      .sort((a, b) => getNoteCreationMs(b.note) - getNoteCreationMs(a.note));
 
     let prevMs = activeCreationMs;
     return sorted.map((match) => {
@@ -262,7 +302,7 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
         gapFromPrevious,
       };
     });
-  }, [radar.relatedNotes, activeCreationMs, directory.people]);
+  }, [radar.relatedNotes, minMatches, activeCreationMs, directory.people]);
 
   const externalAiEnabled = isExternalAiConfigured(aiConfig);
   const [generatedSummaries, setGeneratedSummaries] = useState<
@@ -576,8 +616,19 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
             <>
               <History size={14} />
               <span>Timeline</span>
-              {timelineEntries.length > 0 && (
-                <span className="timeline-count-badge">{timelineEntries.length}</span>
+              {totalRelatedCount > 0 && (
+                <span
+                  className="timeline-count-badge"
+                  title={
+                    timelineEntries.length < totalRelatedCount
+                      ? `Showing ${timelineEntries.length} of ${totalRelatedCount} related notes (${minMatches}+ matches)`
+                      : `${timelineEntries.length} related notes`
+                  }
+                >
+                  {timelineEntries.length < totalRelatedCount
+                    ? `${timelineEntries.length}/${totalRelatedCount}`
+                    : timelineEntries.length}
+                </span>
               )}
             </>
           )}
@@ -633,7 +684,11 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
             className={`radar-tab ${tab === 'timeline' ? 'active' : ''}`}
             onClick={() => handleSelectTab('timeline')}
           >
-            Timeline ({timelineEntries.length})
+            Timeline (
+            {timelineEntries.length < totalRelatedCount
+              ? `${timelineEntries.length}/${totalRelatedCount}`
+              : timelineEntries.length}
+            )
           </button>
           <button
             type="button"
@@ -656,6 +711,43 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
           >
             Ask
           </button>
+        </div>
+      )}
+
+      {tab === 'timeline' && (
+        <div className="timeline-match-filter">
+          <div className="timeline-match-filter-top">
+            <label htmlFor="timeline-min-matches-slider" className="timeline-match-filter-label">
+              <SlidersHorizontal size={11.5} />
+              <span>Min matches</span>
+            </label>
+            <div className="timeline-match-filter-values">
+              <span className="timeline-match-filter-pill">
+                {minMatches}+ {minMatches === 1 ? 'match' : 'matches'}
+              </span>
+              {totalRelatedCount > 0 && timelineEntries.length < totalRelatedCount && (
+                <span className="timeline-match-filter-shown">
+                  {timelineEntries.length}/{totalRelatedCount}
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="timeline-match-slider-row">
+            <span className="timeline-slider-bound">1</span>
+            <input
+              id="timeline-min-matches-slider"
+              type="range"
+              className="timeline-match-slider"
+              min={1}
+              max={sliderMax}
+              step={1}
+              value={minMatches}
+              onChange={(e) => handleChangeMinMatches(Number(e.target.value))}
+              aria-label="Minimum number of matches required to show a note on the timeline"
+              aria-valuetext={`${minMatches} or more matches`}
+            />
+            <span className="timeline-slider-bound">{sliderMax}</span>
+          </div>
         </div>
       )}
 
@@ -686,15 +778,36 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
               </div>
 
               {timelineEntries.length === 0 ? (
-                <div className="timeline-empty-state">
-                  <Clock size={18} className="timeline-empty-icon" />
-                  <div className="timeline-empty-title">No related notes on timeline yet</div>
-                  <p className="timeline-empty-desc">
-                    Add a <strong>#label</strong>, <strong>@person</strong>, or{' '}
-                    <strong>[[note link]]</strong> — qualifying past notes will flow up to their
-                    creation point here.
-                  </p>
-                </div>
+                totalRelatedCount > 0 ? (
+                  <div className="timeline-empty-state">
+                    <SlidersHorizontal size={18} className="timeline-empty-icon" />
+                    <div className="timeline-empty-title">
+                      No notes with {minMatches}+ matches
+                    </div>
+                    <p className="timeline-empty-desc">
+                      {totalRelatedCount} related{' '}
+                      {totalRelatedCount === 1 ? 'note is' : 'notes are'} hidden by the minimum
+                      match threshold.
+                    </p>
+                    <button
+                      type="button"
+                      className="btn btn-xs btn-soft timeline-empty-reset-btn"
+                      onClick={() => handleChangeMinMatches(1)}
+                    >
+                      Show all (1+)
+                    </button>
+                  </div>
+                ) : (
+                  <div className="timeline-empty-state">
+                    <Clock size={18} className="timeline-empty-icon" />
+                    <div className="timeline-empty-title">No related notes on timeline yet</div>
+                    <p className="timeline-empty-desc">
+                      Add a <strong>#label</strong>, <strong>@person</strong>, or{' '}
+                      <strong>[[note link]]</strong> — qualifying past notes will flow up to their
+                      creation point here.
+                    </p>
+                  </div>
+                )
               ) : (
                 <div className="timeline-entries">
                   {timelineEntries.map((entry, idx) => {
