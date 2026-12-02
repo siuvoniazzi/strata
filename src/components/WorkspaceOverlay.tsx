@@ -21,7 +21,9 @@ import type {
   TaskStatus,
   WorkspaceDirectory,
 } from '../types';
+import type { SavedNoteSummaryUpdate } from '../utils/aiProvider';
 import { extractInlineMentions, getAllNoteLabels } from '../utils/markdown';
+import { NoteSummaryBox } from './NoteSummaryBox';
 import { ReportsView } from './ReportsView';
 import { RichMarkdown } from './RichMarkdown';
 import { ShareNoteMenu } from './ShareNoteMenu';
@@ -88,6 +90,7 @@ export interface WorkspaceOverlayProps {
     clientId: string | null,
     projectId: string | null
   ) => void;
+  onSaveNoteSummaries?: (updates: Record<string, SavedNoteSummaryUpdate>) => void;
 }
 
 export const WorkspaceOverlay: React.FC<WorkspaceOverlayProps> = ({
@@ -112,6 +115,7 @@ export const WorkspaceOverlay: React.FC<WorkspaceOverlayProps> = ({
   onUpdateDecisionStatus,
   onDeleteDecision,
   onSaveBriefAsNote,
+  onSaveNoteSummaries,
 }) => {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const currentEntry = stack[stack.length - 1];
@@ -483,6 +487,14 @@ export const WorkspaceOverlay: React.FC<WorkspaceOverlayProps> = ({
                       ))}
                     </div>
                   </div>
+
+                  <NoteSummaryBox
+                    note={targetNote}
+                    directory={directory}
+                    aiConfig={aiConfig}
+                    onSaveNoteSummaries={onSaveNoteSummaries}
+                    compact
+                  />
 
                   <div className="overlay-note-body">
                     {targetNote.body.trim() ? (

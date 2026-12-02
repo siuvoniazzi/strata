@@ -36,6 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AiConfig,
   DecisionStatus,
   Note,
   NoteScope,
@@ -43,6 +44,7 @@ import type {
   TaskStatus,
   WorkspaceDirectory,
 } from '../types';
+import type { SavedNoteSummaryUpdate } from '../utils/aiProvider';
 import {
   computeNoteFilePath,
   detectUnlinkedPeopleInText,
@@ -82,6 +84,7 @@ import type {
   PendingSelectionRestore,
 } from '../utils/undoHistory';
 import { ImageLightboxModal, type LightboxImageItem } from './ImageLightboxModal';
+import { NoteSummaryBox } from './NoteSummaryBox';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
 import { ShareNoteMenu } from './ShareNoteMenu';
 
@@ -94,10 +97,12 @@ interface HybridEditorProps {
   note: Note;
   allNotes: Note[];
   directory: WorkspaceDirectory;
+  aiConfig: AiConfig;
   allWorkspaceLabels: string[];
   leftRail?: React.ReactNode;
   rightRail?: React.ReactNode;
   onUpdateNote: (updated: Note, meta?: NoteEditMeta) => void;
+  onSaveNoteSummaries?: (updates: Record<string, SavedNoteSummaryUpdate>) => void;
   onDeleteNote: (noteId: string) => void;
   onAddClient: (name: string, domain?: string, options?: { recordHistory?: boolean }) => string;
   onAddProject: (
@@ -941,10 +946,12 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
   note,
   allNotes,
   directory,
+  aiConfig,
   allWorkspaceLabels,
   leftRail,
   rightRail,
   onUpdateNote,
+  onSaveNoteSummaries,
   onDeleteNote,
   onAddClient,
   onAddProject,
@@ -4874,6 +4881,14 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Persisted AI Summary Box at top of note */}
+        <NoteSummaryBox
+          note={note}
+          directory={directory}
+          aiConfig={aiConfig}
+          onSaveNoteSummaries={onSaveNoteSummaries}
+        />
 
         {/* Natural Name Detection Banner */}
         {unlinkedPeople.length > 0 && (

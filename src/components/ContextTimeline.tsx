@@ -33,9 +33,11 @@ import {
   askWorkspaceWithAiOrFallback,
   buildLocalTimelineSummary,
   clearCachedTimelineSummaries,
+  computeNoteSummarySignature,
   formatAiEngineLabel,
   getCachedTimelineSummary,
   isExternalAiConfigured,
+  type SavedNoteSummaryUpdate,
   summarizeTimelineNotesWithAiOrFallback,
   type TimelineNoteSummary,
 } from '../utils/aiProvider';
@@ -72,6 +74,7 @@ interface ContextTimelineProps {
   onToggleRemoteTaskStatus?: (task: ParsedTask, nextStatus: TaskStatus) => void;
   onUpdateActiveTaskStatus?: (task: ParsedTask, nextStatus: TaskStatus) => void;
   onUpdateActiveDecisionStatus?: (decision: ParsedDecision, nextStatus: DecisionStatus) => void;
+  onSaveNoteSummaries?: (updates: Record<string, SavedNoteSummaryUpdate>) => void;
   onCollapse: () => void;
 }
 
@@ -194,6 +197,7 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
   onSelectLabel,
   onUpdateActiveTaskStatus,
   onUpdateActiveDecisionStatus,
+  onSaveNoteSummaries,
   onCollapse,
 }) => {
   const [localTab, setLocalTab] = useState<'timeline' | 'ask' | 'tasks' | 'decisions'>('timeline');
@@ -281,10 +285,12 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
         continue;
       }
 
-      const cached = getCachedTimelineSummary(n, aiConfig);
-      if (cached) {
-        resolved[n.id] = cached;
-        continue;
+      if (summaryRefreshNonce === 0) {
+        const cached = getCachedTimelineSummary(n, aiConfig);
+        if (cached) {
+          resolved[n.id] = cached;
+          continue;
+        }
       }
 
       if (!n.body.trim()) {
@@ -297,11 +303,19 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
       }
 
       if (!externalAiEnabled) {
-        resolved[n.id] = {
-          summary: buildLocalTimelineSummary(n, directory),
-          source: 'local',
-          provider: 'Local Smart Engine',
-        };
+        if (n.aiSummary?.trim()) {
+          resolved[n.id] = {
+            summary: n.aiSummary.trim(),
+            source: n.aiSummarySource || 'ai',
+            provider: n.aiSummaryProvider || 'AI Summary',
+          };
+        } else {
+          resolved[n.id] = {
+            summary: buildLocalTimelineSummary(n, directory),
+            source: 'local',
+            provider: 'Local Smart Engine',
+          };
+        }
       } else {
         missingForAi.push(n);
       }
@@ -332,24 +346,40 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
     if (notesToFetch.length === 0) return;
 
     let cancelled = false;
-    const delayMs = summaryRefreshNonce > 0 ? 50 : 400;
+    const forceRefresh = summaryRefreshNonce > 0;
+    const delayMs = forceRefresh ? 50 : 400;
     const timer = window.setTimeout(() => {
-      void summarizeTimelineNotesWithAiOrFallback(notesToFetch, directory, aiConfig).then(
-        (generated) => {
-          if (cancelled) return;
-          setGeneratedSummaries((prev) => {
-            const next = { ...prev };
-            for (const n of notesToFetch) {
-              const summary = generated[n.id];
-              if (summary) {
-                const entryKey = `${n.id}:${n.updatedAt}:${n.body.length}:${aiConfigKey}:${summaryRefreshNonce}`;
-                next[entryKey] = summary;
-              }
-            }
-            return next;
-          });
+      void summarizeTimelineNotesWithAiOrFallback(notesToFetch, directory, aiConfig, {
+        forceRefresh,
+      }).then((generated) => {
+        if (cancelled) return;
+        const toPersist: Record<string, SavedNoteSummaryUpdate> = {};
+        for (const n of notesToFetch) {
+          const summary = generated[n.id];
+          if (summary?.summary.trim() && summary.source === 'ai') {
+            toPersist[n.id] = {
+              summary: summary.summary.trim(),
+              source: summary.source,
+              provider: summary.provider,
+              signature: summary.signature || computeNoteSummarySignature(n, aiConfig),
+            };
+          }
         }
-      );
+        setGeneratedSummaries((prev) => {
+          const next = { ...prev };
+          for (const n of notesToFetch) {
+            const summary = generated[n.id];
+            if (summary) {
+              const entryKey = `${n.id}:${n.updatedAt}:${n.body.length}:${aiConfigKey}:${summaryRefreshNonce}`;
+              next[entryKey] = summary;
+            }
+          }
+          return next;
+        });
+        if (onSaveNoteSummaries && Object.keys(toPersist).length > 0) {
+          onSaveNoteSummaries(toPersist);
+        }
+      });
     }, delayMs);
 
     return () => {
@@ -365,6 +395,7 @@ export const ContextTimeline: React.FC<ContextTimelineProps> = ({
     aiConfig,
     aiConfigKey,
     summaryRefreshNonce,
+    onSaveNoteSummaries,
   ]);
 
   const isAnySummaryLoading =

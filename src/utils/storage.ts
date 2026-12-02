@@ -930,8 +930,21 @@ export async function syncWorkspaceWithFolder(
       } else {
         const diskTime = new Date(diskNote.updatedAt).getTime() || 0;
         const memTime = new Date(existingMem.updatedAt).getTime() || 0;
-        if (diskTime >= memTime) {
+        if (diskTime > memTime) {
           byId.set(noteId, diskNote);
+        } else if (diskTime === memTime) {
+          byId.set(
+            noteId,
+            !diskNote.aiSummary && existingMem.aiSummary
+              ? {
+                  ...diskNote,
+                  aiSummary: existingMem.aiSummary,
+                  aiSummarySignature: existingMem.aiSummarySignature,
+                  aiSummaryProvider: existingMem.aiSummaryProvider,
+                  aiSummarySource: existingMem.aiSummarySource,
+                }
+              : diskNote
+          );
         }
       }
     }

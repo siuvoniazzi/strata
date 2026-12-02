@@ -708,6 +708,15 @@ export function serializeNoteToMarkdown(note: Note, directory: WorkspaceDirector
     lines.push('labels: []');
   }
 
+  if (note.aiSummary?.trim()) {
+    lines.push(`summary: ${escapeYaml(note.aiSummary.trim())}`);
+    if (note.aiSummarySource) lines.push(`summarySource: ${note.aiSummarySource}`);
+    if (note.aiSummaryProvider) lines.push(`summaryProvider: ${escapeYaml(note.aiSummaryProvider)}`);
+    if (note.aiSummarySignature) {
+      lines.push(`summarySignature: ${escapeYaml(note.aiSummarySignature)}`);
+    }
+  }
+
   lines.push(`createdAt: ${note.createdAt}`);
   lines.push(`updatedAt: ${note.updatedAt}`);
   lines.push('---', '');
@@ -922,6 +931,19 @@ export function parseMarkdownToNote(
     }
   }
 
+  const aiSummary =
+    typeof meta.summary === 'string' && meta.summary.trim() ? meta.summary.trim() : undefined;
+  const aiSummarySource: 'ai' | 'local' | undefined =
+    meta.summarySource === 'ai' || meta.summarySource === 'local' ? meta.summarySource : undefined;
+  const aiSummaryProvider =
+    typeof meta.summaryProvider === 'string' && meta.summaryProvider.trim()
+      ? meta.summaryProvider.trim()
+      : undefined;
+  const aiSummarySignature =
+    typeof meta.summarySignature === 'string' && meta.summarySignature.trim()
+      ? meta.summarySignature.trim()
+      : undefined;
+
   const cleanFallbackKey = pathParts.join('/');
   const note: Note = {
     id: (typeof meta.id === 'string' && meta.id) || `note-${slugify(cleanFallbackKey)}`,
@@ -933,6 +955,14 @@ export function parseMarkdownToNote(
     participants,
     labels,
     body,
+    ...(aiSummary
+      ? {
+          aiSummary,
+          aiSummarySource,
+          aiSummaryProvider,
+          aiSummarySignature,
+        }
+      : {}),
     createdAt: (typeof meta.createdAt === 'string' && meta.createdAt) || resolvedUpdatedAt,
     updatedAt: resolvedUpdatedAt,
     filePath: fallbackPath,

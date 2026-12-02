@@ -835,6 +835,14 @@ export interface TimelineNoteSummary {
   summary: string;
   source: 'ai' | 'local';
   provider: string;
+  signature?: string;
+}
+
+export interface SavedNoteSummaryUpdate {
+  summary: string;
+  source: 'ai' | 'local';
+  provider: string;
+  signature: string;
 }
 
 interface CachedTimelineSummaryEntry extends TimelineNoteSummary {
@@ -858,7 +866,7 @@ function hashStringFnv1a(input: string): string {
   return (hash >>> 0).toString(36);
 }
 
-function computeTimelineSummarySignature(note: Note, config: AiConfig): string {
+export function computeNoteSummarySignature(note: Note, config: AiConfig): string {
   const language = getEffectiveAiLanguage(config);
   const engineKey = isExternalAiConfigured(config)
     ? `${config.provider}:${config.azureDeployment || config.model || ''}`
@@ -907,15 +915,26 @@ export function getCachedTimelineSummary(
   note: Note,
   config: AiConfig
 ): TimelineNoteSummary | null {
+  const sig = computeNoteSummarySignature(note, config);
+
+  if (note.aiSummary?.trim() && note.aiSummarySignature === sig) {
+    return {
+      summary: note.aiSummary.trim(),
+      source: note.aiSummarySource || 'ai',
+      provider: note.aiSummaryProvider || 'AI Summary',
+      signature: sig,
+    };
+  }
+
   const cache = loadTimelineSummaryCache();
   const entry = cache[note.id];
   if (!entry) return null;
-  const sig = computeTimelineSummarySignature(note, config);
   if (entry.signature !== sig) return null;
   return {
     summary: entry.summary,
     source: entry.source,
     provider: entry.provider,
+    signature: entry.signature,
   };
 }
 
@@ -1065,31 +1084,52 @@ function cleanAiTimelineSummaryText(raw: string): string {
 export async function summarizeTimelineNotesWithAiOrFallback(
   notesToSummarize: Note[],
   directory: WorkspaceDirectory,
-  config: AiConfig
+  config: AiConfig,
+  options?: { forceRefresh?: boolean }
 ): Promise<Record<string, TimelineNoteSummary>> {
   const results: Record<string, TimelineNoteSummary> = {};
   if (notesToSummarize.length === 0) return results;
 
+  const forceRefresh = Boolean(options?.forceRefresh);
   const externalAi = isExternalAiConfigured(config);
   const cache = loadTimelineSummaryCache();
   const pendingNotes: Note[] = [];
   const awaitedPromises: Array<{ noteId: string; promise: Promise<TimelineNoteSummary> }> = [];
 
   for (const note of notesToSummarize) {
+    const sig = computeNoteSummarySignature(note, config);
+
     if (!note.body.trim()) {
-      results[note.id] = { summary: '', source: 'local', provider: 'Local Smart Engine' };
+      results[note.id] = {
+        summary: '',
+        source: 'local',
+        provider: 'Local Smart Engine',
+        signature: sig,
+      };
       continue;
     }
 
-    const sig = computeTimelineSummarySignature(note, config);
-    const cached = cache[note.id];
-    if (cached && cached.signature === sig) {
-      results[note.id] = {
-        summary: cached.summary,
-        source: cached.source,
-        provider: cached.provider,
-      };
-      continue;
+    if (!forceRefresh) {
+      if (note.aiSummary?.trim() && note.aiSummarySignature === sig) {
+        results[note.id] = {
+          summary: note.aiSummary.trim(),
+          source: note.aiSummarySource || 'ai',
+          provider: note.aiSummaryProvider || 'AI Summary',
+          signature: sig,
+        };
+        continue;
+      }
+
+      const cached = cache[note.id];
+      if (cached && cached.signature === sig) {
+        results[note.id] = {
+          summary: cached.summary,
+          source: cached.source,
+          provider: cached.provider,
+          signature: cached.signature,
+        };
+        continue;
+      }
     }
 
     if (!externalAi) {
@@ -1098,13 +1138,14 @@ export async function summarizeTimelineNotesWithAiOrFallback(
         summary: localSummary,
         source: 'local',
         provider: 'Local Smart Engine',
+        signature: sig,
       };
       cache[note.id] = { ...item, signature: sig, updatedAt: Date.now() };
       results[note.id] = item;
       continue;
     }
 
-    const inflightKey = `${note.id}:${sig}`;
+    const inflightKey = `${note.id}:${sig}${forceRefresh ? ':refresh' : ''}`;
     const existingPromise = inFlightTimelineSummaries.get(inflightKey);
     if (existingPromise) {
       awaitedPromises.push({ noteId: note.id, promise: existingPromise });
@@ -1128,8 +1169,8 @@ export async function summarizeTimelineNotesWithAiOrFallback(
     const batchResolvers = new Map<string, (val: TimelineNoteSummary) => void>();
 
     for (const note of batch) {
-      const sig = computeTimelineSummarySignature(note, config);
-      const inflightKey = `${note.id}:${sig}`;
+      const sig = computeNoteSummarySignature(note, config);
+      const inflightKey = `${note.id}:${sig}${forceRefresh ? ':refresh' : ''}`;
       const p = new Promise<TimelineNoteSummary>((resolve) => {
         batchResolvers.set(note.id, resolve);
       });
@@ -1138,7 +1179,7 @@ export async function summarizeTimelineNotesWithAiOrFallback(
     }
 
     const batchPromise = withAiActivity(
-      'AI: Summarizing timeline notes…',
+      batch.length === 1 ? 'AI: Summarizing note…' : 'AI: Summarizing timeline notes…',
       config,
       async () => {
         const languageInstruction =
@@ -1146,7 +1187,7 @@ export async function summarizeTimelineNotesWithAiOrFallback(
             ? 'Write all summaries in English.'
             : `Write all summaries in ${langMeta?.englishName || language} (${langMeta?.label || language}), keeping proper names and identifiers intact.`;
 
-        const systemPrompt = `You summarize related workspace notes for a compact side-panel Timeline.
+        const systemPrompt = `You summarize workspace notes into crisp executive summaries.
 ${languageInstruction}
 Return STRICT JSON mapping each numbered note key ("1", "2", ...) to a concise 1–2 sentence plain-text summary (max 24 words / ~160 characters each).
 Focus on the core takeaway, key decision, or next step—prioritizing any ==highlighted== passages. Do NOT repeat the note title verbatim, do NOT use bullet points or Markdown formatting, and do NOT wrap values in extra quotes.`;
@@ -1186,8 +1227,8 @@ Focus on the core takeaway, key decision, or next step—prioritizing any ==high
         batch.forEach((note, idx) => {
           const key = String(idx + 1);
           const rawVal = parsedMap?.[key];
-          const sig = computeTimelineSummarySignature(note, config);
-          const inflightKey = `${note.id}:${sig}`;
+          const sig = computeNoteSummarySignature(note, config);
+          const inflightKey = `${note.id}:${sig}${forceRefresh ? ':refresh' : ''}`;
 
           let finalSummary: TimelineNoteSummary;
           if (typeof rawVal === 'string' && rawVal.trim()) {
@@ -1196,6 +1237,7 @@ Focus on the core takeaway, key decision, or next step—prioritizing any ==high
               summary: cleaned || buildLocalTimelineSummary(note, directory),
               source: cleaned ? 'ai' : 'local',
               provider: cleaned ? providerLabel : 'Local Smart Engine (Fallback)',
+              signature: sig,
             };
             if (cleaned) {
               cache[note.id] = {
@@ -1210,6 +1252,7 @@ Focus on the core takeaway, key decision, or next step—prioritizing any ==high
               summary: buildLocalTimelineSummary(note, directory),
               source: 'local',
               provider: 'Local Smart Engine (Fallback)',
+              signature: sig,
             };
           }
 
@@ -1231,4 +1274,28 @@ Focus on the core takeaway, key decision, or next step—prioritizing any ==high
   }
 
   return results;
+}
+
+/**
+ * Generates (or returns cached) summary for a single note using the configured AI provider
+ * or the deterministic local smart engine fallback.
+ */
+export async function summarizeNoteWithAiOrFallback(
+  note: Note,
+  directory: WorkspaceDirectory,
+  config: AiConfig,
+  options?: { forceRefresh?: boolean }
+): Promise<TimelineNoteSummary> {
+  if (options?.forceRefresh) {
+    clearCachedTimelineSummaries([note.id]);
+  }
+  const map = await summarizeTimelineNotesWithAiOrFallback([note], directory, config, options);
+  return (
+    map[note.id] || {
+      summary: buildLocalTimelineSummary(note, directory),
+      source: 'local',
+      provider: 'Local Smart Engine',
+      signature: computeNoteSummarySignature(note, config),
+    }
+  );
 }

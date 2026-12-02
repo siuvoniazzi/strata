@@ -71,6 +71,7 @@ import {
   getAiActivitySnapshot,
   getEffectiveAiLanguage,
   loadAiConfig,
+  type SavedNoteSummaryUpdate,
   subscribeAiActivity,
 } from './utils/aiProvider';
 import { computeContextRadar } from './utils/contextEngine';
@@ -1613,6 +1614,63 @@ export function App() {
       syncSingleNoteToDisk(withPath, prevNote?.filePath);
     },
     [notes, directory, historyStore, syncSingleNoteToDisk]
+  );
+
+  const handleSaveNoteSummaries = useCallback(
+    (updates: Record<string, SavedNoteSummaryUpdate>) => {
+      const currentNotes = notesRef.current;
+      const toSync: Note[] = [];
+      const nextById = new Map<string, Note>();
+
+      for (const n of currentNotes) {
+        const u = updates[n.id];
+        if (!u || !u.summary.trim()) continue;
+        // Never overwrite a saved external AI summary with a weaker local fallback
+        if (u.source === 'local' && n.aiSummary?.trim() && n.aiSummarySource === 'ai') {
+          continue;
+        }
+        const cleanSummary = u.summary.trim();
+        if (
+          n.aiSummary === cleanSummary &&
+          n.aiSummarySignature === u.signature &&
+          n.aiSummaryProvider === u.provider &&
+          n.aiSummarySource === u.source
+        ) {
+          continue;
+        }
+        const updatedNote: Note = {
+          ...n,
+          aiSummary: cleanSummary,
+          aiSummarySignature: u.signature,
+          aiSummaryProvider: u.provider,
+          aiSummarySource: u.source,
+        };
+        nextById.set(n.id, updatedNote);
+        toSync.push(updatedNote);
+      }
+
+      if (toSync.length === 0) return;
+
+      setNotes((prev) =>
+        prev.map((n) => {
+          const patched = nextById.get(n.id);
+          if (!patched) return n;
+          // Preserve any concurrent user edits to title/body while attaching the summary
+          return {
+            ...n,
+            aiSummary: patched.aiSummary,
+            aiSummarySignature: patched.aiSummarySignature,
+            aiSummaryProvider: patched.aiSummaryProvider,
+            aiSummarySource: patched.aiSummarySource,
+          };
+        })
+      );
+
+      for (const updatedNote of toSync) {
+        syncSingleNoteToDisk(updatedNote, updatedNote.filePath);
+      }
+    },
+    [syncSingleNoteToDisk]
   );
 
   const handleDeleteNote = useCallback(
@@ -3617,6 +3675,7 @@ export function App() {
               note={activeNote}
               allNotes={notes}
               directory={directory}
+              aiConfig={aiConfig}
               allWorkspaceLabels={allWorkspaceLabels}
               leftRail={
                 !isMobile && timelineOpen ? (
@@ -3648,6 +3707,7 @@ export function App() {
                     onSelectPerson={(pName) => openOverlay({ kind: 'report', person: pName })}
                     onSelectLabel={(lbl) => openOverlay({ kind: 'report', label: lbl })}
                     onToggleRemoteTaskStatus={handleUpdateRemoteTaskStatus}
+                    onSaveNoteSummaries={handleSaveNoteSummaries}
                     onCollapse={() => setTimelineOpen(false)}
                   />
                 ) : undefined
@@ -3678,6 +3738,7 @@ export function App() {
                 ) : undefined
               }
               onUpdateNote={handleUpdateNote}
+              onSaveNoteSummaries={handleSaveNoteSummaries}
               onDeleteNote={handleDeleteNote}
               onAddClient={handleAddClient}
               onAddProject={handleAddProject}
@@ -3958,6 +4019,7 @@ export function App() {
           onToggleRemoteTaskStatus={handleUpdateRemoteTaskStatus}
           onUpdateActiveTaskStatus={handleUpdateActiveTaskStatus}
           onUpdateActiveDecisionStatus={handleUpdateActiveDecisionStatus}
+          onSaveNoteSummaries={handleSaveNoteSummaries}
           onCollapse={() => setMobileContextOpen(false)}
         />
       )}
@@ -4011,6 +4073,7 @@ export function App() {
           onDeleteTask={handleDeleteRemoteTask}
           onUpdateDecisionStatus={handleUpdateRemoteDecisionStatus}
           onDeleteDecision={handleDeleteRemoteDecision}
+          onSaveNoteSummaries={handleSaveNoteSummaries}
           onSaveBriefAsNote={(title, body, cId, pId) => {
             pushWorkspaceHistory(`Saved report "${title || 'Brief'}"`, { showToast: true });
             const raw = makeFreshNote({

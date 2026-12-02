@@ -39,6 +39,10 @@ export interface Note {
   participants: string[]; // Person names who attended
   labels: string[]; // Explicit header labels (combined with inline #labels in views)
   body: string; // Source-of-truth Markdown
+  aiSummary?: string; // Persisted AI/local summary of this note
+  aiSummarySignature?: string; // Signature of content + AI config when summary was generated
+  aiSummaryProvider?: string; // Engine label that generated the summary
+  aiSummarySource?: 'ai' | 'local'; // External LLM vs deterministic local summary
   createdAt: string;
   updatedAt: string;
   filePath?: string;
