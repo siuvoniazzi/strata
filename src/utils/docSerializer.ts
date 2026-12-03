@@ -193,9 +193,11 @@ export function inlineMarkdownToHtml(
     '\\[\\[([^\\]]+)\\]\\]', // [[Note Link]]
     '@\\[([^\\]]+)\\]', // @[Full Name]
     ...(multiWordPersonAlternation
-      ? [`(?<=^|[\\s(])@(${multiWordPersonAlternation})(?=$|[\\s,.;:!?)])`] // @Known Multiword
+      ? [
+          `(?<=^|[\\s([{"'“‘/—–,:;>])@(${multiWordPersonAlternation})(?![\\p{L}\\p{N}_])`, // @Known Multiword
+        ]
       : []),
-    '(?<=^|[\\s(])@([\\p{L}][\\p{L}\\p{N}._-]{0,30})', // @SingleWord
+    '(?<=^|[\\s([{"\'“‘/—–,:;>])@([\\p{L}](?:[\\p{L}\\p{N}_-]|\\.(?=[\\p{L}\\p{N}_-])){0,30})', // @SingleWord
     '(?<=^|[\\s([{"\'])#([\\p{L}][\\p{L}\\p{N}_-]{1,38})', // #label
     '\\bdue:(\\d{4}-\\d{2}-\\d{2})\\b', // due:YYYY-MM-DD
     '(?<=^|\\s)!(high|medium|med|low)\\b', // !priority

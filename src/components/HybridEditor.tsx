@@ -53,6 +53,7 @@ import {
   folderSegment,
   formatPersonMention,
   getAllNoteLabels,
+  linkUnlinkedPersonInText,
   matchDecisionLine,
   matchTaskLine,
   normalizeDecisionStatus,
@@ -1670,11 +1671,9 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
   };
 
   const linkNaturalPersonEverywhere = (person: Person) => {
-    const esc = person.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const updatedBody = note.body.replace(
-      new RegExp(`(?<!@\\[?)\\b${esc}\\b`, 'g'),
-      formatPersonMention(person.name)
-    );
+    const currentBody = noteRef.current.body;
+    const updatedBody = linkUnlinkedPersonInText(currentBody, person, directory.people);
+    if (updatedBody === currentBody) return;
     lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
     patchNote({ body: updatedBody }, { label: `Link @${person.name}`, coalesceKey: null });
   };

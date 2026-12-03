@@ -160,14 +160,20 @@ export function extractInlineMentions(text: string, knownPeople: Person[] = []):
   // 2. Unbracketed @First Last (if matching a known person) or @SingleWord
   const stripped = text.replace(/@\[[^\]]+\]/g, ' ');
   for (const person of knownPeople) {
-    const escaped = person.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const personAtRegex = new RegExp(`(?:^|[\\s(])@${escaped}(?=$|[\\s,.;:!?)])`, 'iu');
+    const trimmedName = person.name.trim();
+    if (!trimmedName) continue;
+    const escaped = trimmedName.split(/\s+/).map(escapeRegExp).join('[ \\t\\u00A0]+');
+    const personAtRegex = new RegExp(
+      `(?<=^|[\\s([{"'“‘/*~=/—–,:;>])@${escaped}(?![\\p{L}\\p{N}_])`,
+      'iu'
+    );
     if (personAtRegex.test(stripped)) {
       addMention(person.name);
     }
   }
 
-  const singleAtRegex = /(?:^|[\s(])@([\p{L}][\p{L}\p{N}._-]{1,30})/gu;
+  const singleAtRegex =
+    /(?<=^|[\s([{"'“‘/*~=/—–,:;>])@([\p{L}](?:[\p{L}\p{N}_-]|\.(?=[\p{L}\p{N}_-])){1,30})/gu;
   while ((m = singleAtRegex.exec(stripped)) !== null) {
     const token = m[1];
     const resolved = resolveKnownPersonName(token, knownPeople);
@@ -194,22 +200,138 @@ export function resolveKnownPersonName(input: string, knownPeople: Person[]): st
   return input.trim();
 }
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildProtectedMarkdownRegex(knownPeople: Person[] = []): RegExp {
+  const multiWordNames = knownPeople
+    .map((p) => p.name.trim())
+    .filter((name) => /\s/.test(name))
+    .sort((a, b) => b.length - a.length)
+    .map((name) => name.split(/\s+/).map(escapeRegExp).join('[ \\t\\u00A0]+'));
+
+  const parts = [
+    '```[\\s\\S]*?(?:```|$)', // fenced code blocks
+    '`[^`\\n]+`', // inline code
+    '!\\[[^\\]\\[\\n]*\\]\\([^)\\n]+\\)', // markdown images
+    '\\[[^\\]\\[\\n]+\\]\\([^)\\n]+\\)', // markdown links & attachments
+    'https?:\\/\\/[^\\s<>"\'`]+', // bare http(s) URLs
+    'mailto:[^\\s<>()]+', // mailto links
+    '[\\p{L}\\p{N}_.%+-]+@[\\p{L}\\p{N}.-]+', // email addresses
+    '\\[\\[[^\\]\\n]+\\]\\]', // [[wikilinks]]
+    '@\\[[^\\]]+\\]', // @[Full Name] mentions
+    ...(multiWordNames.length > 0
+      ? [`(?<=^|[\\s([{"'“‘/*~=/—–,:;>])@(?:${multiWordNames.join('|')})(?![\\p{L}\\p{N}_])`]
+      : []),
+    '(?<=^|[\\s([{"\'“‘/*~=/—–,:;>])@[\\p{L}](?:[\\p{L}\\p{N}_-]|\\.(?=[\\p{L}\\p{N}_-]))*', // @SingleWord mentions
+    '(?<=^|[\\s([{"\'“‘/*~=/—–,:;>])#[\\p{L}][\\p{L}\\p{N}_-]+', // #labels
+    '\\bdue:\\d{4}-\\d{2}-\\d{2}\\b', // due:YYYY-MM-DD
+    '(?<=^|\\s)!(?:high|medium|med|low)\\b', // !priority
+    '\\[D(?::[a-zA-ZäöüÄÖÜß_-]+)?\\]', // [D:status] decision prefix
+  ];
+
+  return new RegExp(parts.join('|'), 'giu');
+}
+
+function buildUnlinkedPersonRegex(rawName: string, flags: string): RegExp | null {
+  const trimmed = rawName.trim();
+  if (trimmed.length < 3) return null;
+  const escaped = trimmed.split(/\s+/).map(escapeRegExp).join('[ \\t\\u00A0]+');
+  return new RegExp(`(?<![\\p{L}\\p{N}_@#])${escaped}(?![\\p{L}\\p{N}_])`, flags);
+}
+
+function mapPlainProseSegments(
+  body: string,
+  knownPeople: Person[],
+  transform: (segment: string) => string
+): string {
+  if (!body) return body;
+  const protectedRegex = buildProtectedMarkdownRegex(knownPeople);
+  let out = '';
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = protectedRegex.exec(body)) !== null) {
+    if (match.index > lastIdx) {
+      out += transform(body.slice(lastIdx, match.index));
+    }
+    out += match[0];
+    lastIdx = match.index + match[0].length;
+    if (match[0].length === 0) {
+      protectedRegex.lastIndex += 1;
+    }
+  }
+  if (lastIdx < body.length) {
+    out += transform(body.slice(lastIdx));
+  }
+  return out;
+}
+
 /**
  * Detects known people mentioned in plain prose WITHOUT @ so the UI can offer 1-click linking/recognition.
  */
 export function detectUnlinkedPeopleInText(body: string, knownPeople: Person[]): Person[] {
-  const withoutBracketMentions = body.replace(/@\[[^\]]+\]/g, ' ');
+  if (!body || knownPeople.length === 0) return [];
+  const protectedRegex = buildProtectedMarkdownRegex(knownPeople);
+  const proseSegments: string[] = [];
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = protectedRegex.exec(body)) !== null) {
+    if (match.index > lastIdx) {
+      proseSegments.push(body.slice(lastIdx, match.index));
+    }
+    lastIdx = match.index + match[0].length;
+    if (match[0].length === 0) {
+      protectedRegex.lastIndex += 1;
+    }
+  }
+  if (lastIdx < body.length) {
+    proseSegments.push(body.slice(lastIdx));
+  }
+  if (proseSegments.length === 0) return [];
+
   const detected: Person[] = [];
   for (const person of knownPeople) {
-    if (person.name.length < 3) continue;
-    const escaped = person.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    // Match plain occurrence not preceded by @
-    const plainRegex = new RegExp(`(?<!@)\\b${escaped}\\b`, 'iu');
-    if (plainRegex.test(withoutBracketMentions)) {
+    const plainRegex = buildUnlinkedPersonRegex(person.name, 'iu');
+    if (!plainRegex) continue;
+    if (proseSegments.some((seg) => plainRegex.test(seg))) {
       detected.push(person);
     }
   }
   return detected;
+}
+
+/**
+ * Links all plain-prose occurrences of a known person in markdown text, using the same
+ * case-insensitive, Unicode-aware matching and protected-span skipping as detectUnlinkedPeopleInText.
+ */
+export function linkUnlinkedPersonInText(
+  body: string,
+  person: Person,
+  knownPeople: Person[] = []
+): string {
+  const plainRegex = buildUnlinkedPersonRegex(person.name, 'giu');
+  if (!plainRegex || !body) return body;
+  const peopleForProtection = knownPeople.some((p) => p.id === person.id)
+    ? knownPeople
+    : [...knownPeople, person];
+  const mention = formatPersonMention(person.name);
+  return mapPlainProseSegments(body, peopleForProtection, (segment) =>
+    segment.replace(plainRegex, () => mention)
+  );
+}
+
+/**
+ * Links all plain-prose occurrences of known people in markdown text, matching longer names first.
+ */
+export function linkUnlinkedPeopleInText(body: string, knownPeople: Person[]): string {
+  if (!body || knownPeople.length === 0) return body;
+  const sorted = [...knownPeople].sort((a, b) => b.name.trim().length - a.name.trim().length);
+  let result = body;
+  for (const person of sorted) {
+    result = linkUnlinkedPersonInText(result, person, sorted);
+  }
+  return result;
 }
 
 export function getAllNoteLabels(note: Note): string[] {
@@ -494,7 +616,10 @@ export function parseNoteItems(
 }
 
 export function formatPersonMention(name: string): string {
-  return /\s/.test(name.trim()) ? `@[${name.trim()}]` : `@${name.trim()}`;
+  const trimmed = name.trim();
+  return /^[\p{L}](?:[\p{L}\p{N}_-]|\.(?=[\p{L}\p{N}_-])){0,30}$/u.test(trimmed)
+    ? `@${trimmed}`
+    : `@[${trimmed}]`;
 }
 
 export function serializeTaskLine(params: {

@@ -23,7 +23,7 @@ import {
   extractHighlightedPassages,
   extractInlineLabels,
   extractInlineMentions,
-  formatPersonMention,
+  linkUnlinkedPeopleInText,
   matchDecisionLine,
   matchTaskLine,
   normalizeLabel,
@@ -401,11 +401,7 @@ export function buildLocalStructureProposal(note: Note, directory: WorkspaceDire
       const status: DecisionStatus = /\b(?:propos|vorschlag|vorgeschlagen|kann\s+\w+\s+werden)\b/i.test(strippedBullet)
         ? 'proposed'
         : 'agreed';
-      let statement = inlineDecMatch[1].trim();
-      for (const p of directory.people) {
-        const esc = p.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        statement = statement.replace(new RegExp(`(?<!@\\[?)\\b${esc}\\b`, 'gi'), formatPersonMention(p.name));
-      }
+      const statement = linkUnlinkedPeopleInText(inlineDecMatch[1].trim(), directory.people);
       const stakeholders = extractInlineMentions(statement, directory.people);
       extractedDecisions.push({
         text: statement,
@@ -454,11 +450,7 @@ export function buildLocalStructureProposal(note: Note, directory: WorkspaceDire
     }
 
     // Link natural person names inside discussion bullets
-    let enrichedLine = strippedBullet;
-    for (const p of directory.people) {
-      const esc = p.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      enrichedLine = enrichedLine.replace(new RegExp(`(?<!@\\[?)\\b${esc}\\b`, 'g'), formatPersonMention(p.name));
-    }
+    const enrichedLine = linkUnlinkedPeopleInText(strippedBullet, directory.people);
     const isStandaloneBoldHeading = /^\*\*[^*\n]+\*\*:?$/.test(trimmed);
     if (trimmed.startsWith('#') || isStandaloneBoldHeading) {
       discussionLines.push(enrichedLine);
