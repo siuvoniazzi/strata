@@ -892,13 +892,13 @@ export function parseMarkdownToNote(
   const newPeople: Person[] = [];
 
   let frontmatterBlock = '';
-  let body = rawMarkdown;
+  let body = rawMarkdown.replace(/\r\n?/g, '\n');
 
-  if (rawMarkdown.startsWith('---\n') || rawMarkdown.startsWith('---\r\n')) {
-    const endIdx = rawMarkdown.indexOf('\n---', 3);
+  if (body.startsWith('---\n')) {
+    const endIdx = body.indexOf('\n---', 3);
     if (endIdx !== -1) {
-      frontmatterBlock = rawMarkdown.slice(4, endIdx);
-      body = rawMarkdown.slice(endIdx + 4).replace(/^\r?\n/, '');
+      frontmatterBlock = body.slice(4, endIdx);
+      body = body.slice(endIdx + 4).replace(/^\n/, '');
     }
   }
 
@@ -1060,7 +1060,7 @@ export function parseMarkdownToNote(
 
   if (fileLastModified && typeof meta.updatedAt === 'string') {
     const metaMs = new Date(meta.updatedAt).getTime();
-    if (!Number.isNaN(metaMs) && fileLastModified > metaMs + 2500) {
+    if (!Number.isNaN(metaMs) && fileLastModified > metaMs + 15000) {
       resolvedUpdatedAt = new Date(fileLastModified).toISOString();
     }
   }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AtSign,
   Bold,
@@ -129,6 +129,7 @@ interface HybridEditorProps {
   onRedo?: () => void;
   pendingSelectionRestore?: PendingSelectionRestore | null;
   onSyncSelection?: (selection: EditorSelectionSnapshot) => void;
+  onConsumeSelectionRestore?: (nonce: number) => void;
 }
 
 type AutocompleteTrigger = {
@@ -449,7 +450,8 @@ function resolveDomPointFromBlockOffset(
 
 function restoreDocSelection(
   root: HTMLElement,
-  snap: Extract<EditorSelectionSnapshot, { kind: 'doc' }>
+  snap: Extract<EditorSelectionSnapshot, { kind: 'doc' }>,
+  options?: { scrollIntoView?: boolean }
 ): void {
   const blocks = getOrderedDocBlocks(root);
   if (blocks.length === 0) {
@@ -482,7 +484,9 @@ function restoreDocSelection(
     // Ignore transient range bounds mismatch
   }
 
-  startBlk.scrollIntoView?.({ block: 'nearest' });
+  if (options?.scrollIntoView !== false) {
+    startBlk.scrollIntoView?.({ block: 'nearest' });
+  }
 }
 
 function placeCaretAtStart(el: HTMLElement) {
@@ -973,6 +977,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
   onRedo,
   pendingSelectionRestore = null,
   onSyncSelection,
+  onConsumeSelectionRestore,
 }) => {
   const [rawMode, setRawMode] = useState(false);
   const [participantInput, setParticipantInput] = useState('');
@@ -1009,6 +1014,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
   });
 
   const docRef = useRef<HTMLDivElement | null>(null);
+  const editorCenterScrollRef = useRef<HTMLDivElement | null>(null);
   const rawTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -1024,6 +1030,8 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
   const suppressImageClickUntilRef = useRef<number>(0);
   const lastSyncedNoteIdRef = useRef<string>('');
   const lastEmittedMarkdownRef = useRef<string>(note.body);
+  const pendingLocalBodiesRef = useRef<string[]>([]);
+  const wasRawModeRef = useRef<boolean>(rawMode);
   const isComposingRef = useRef<boolean>(false);
   const selectionBeforeRef = useRef<EditorSelectionSnapshot>(null);
   const lastHandledRestoreNonceRef = useRef<number>(0);
@@ -1038,6 +1046,14 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
   peopleRef.current = directory.people;
   const labelsRef = useRef<string[]>(allWorkspaceLabels);
   labelsRef.current = allWorkspaceLabels;
+  const autocompleteRef = useRef<AutocompleteTrigger | null>(autocomplete);
+  const onUndoRef = useRef(onUndo);
+  const onRedoRef = useRef(onRedo);
+  useLayoutEffect(() => {
+    autocompleteRef.current = autocomplete;
+    onUndoRef.current = onUndo;
+    onRedoRef.current = onRedo;
+  }, [autocomplete, onUndo, onRedo]);
 
   const parsedItems = useMemo(
     () => parseNoteItems(note, directory.people),
@@ -1136,18 +1152,17 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
         meta?.selectionBefore !== undefined ? meta.selectionBefore : selectionBeforeRef.current;
       const selectionAfter =
         meta?.selectionAfter !== undefined ? meta.selectionAfter : captureCurrentEditorSelection();
-      onUpdateNote(
-        {
-          ...current,
-          ...partial,
-          updatedAt: new Date().toISOString(),
-        },
-        {
-          ...meta,
-          selectionBefore,
-          selectionAfter,
-        }
-      );
+      const nextNote: Note = {
+        ...current,
+        ...partial,
+        updatedAt: new Date().toISOString(),
+      };
+      noteRef.current = nextNote;
+      onUpdateNote(nextNote, {
+        ...meta,
+        selectionBefore,
+        selectionAfter,
+      });
       selectionBeforeRef.current = selectionAfter;
     },
     [captureCurrentEditorSelection, onUpdateNote]
@@ -1169,22 +1184,67 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
   }, []);
 
   // Hydrate contentEditable DOM ONLY when switching notes, leaving rawMode, or when note.body changed externally
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const leftRawMode = wasRawModeRef.current && !rawMode;
+    wasRawModeRef.current = rawMode;
     if (rawMode) return;
     const el = docRef.current;
     if (!el) return;
 
     const noteChanged = lastSyncedNoteIdRef.current !== note.id;
-    const externalBodyChanged = note.body !== lastEmittedMarkdownRef.current;
+    const forceRequested = lastEmittedMarkdownRef.current === '__FORCE_SYNC__';
+    const hasFreshRestore = Boolean(
+      pendingSelectionRestore &&
+        pendingSelectionRestore.noteId === note.id &&
+        pendingSelectionRestore.nonce !== lastHandledRestoreNonceRef.current
+    );
 
-    if (noteChanged || externalBodyChanged || el.innerHTML === '') {
+    if (noteChanged || leftRawMode || el.innerHTML === '') {
+      pendingLocalBodiesRef.current = [];
       el.innerHTML = markdownToHtml(note.body, directory.people, note.id);
       lastSyncedNoteIdRef.current = note.id;
       lastEmittedMarkdownRef.current = note.body;
       syncOrderedListMarkers(el);
       syncEmptyAttr();
+      return;
     }
-  }, [note.id, note.body, rawMode, directory.people, syncEmptyAttr]);
+
+    if (!forceRequested && note.body === lastEmittedMarkdownRef.current) {
+      pendingLocalBodiesRef.current = [];
+      return;
+    }
+
+    if (!forceRequested && !hasFreshRestore) {
+      const pendingIdx = pendingLocalBodiesRef.current.indexOf(note.body);
+      if (pendingIdx !== -1) {
+        pendingLocalBodiesRef.current.splice(0, pendingIdx + 1);
+        return;
+      }
+      if (domToMarkdown(el) === note.body) {
+        lastEmittedMarkdownRef.current = note.body;
+        pendingLocalBodiesRef.current = [];
+        return;
+      }
+    }
+
+    const wasFocused = document.activeElement === el;
+    const savedSel = wasFocused && !hasFreshRestore ? captureDocSelection(el) : null;
+    const savedScrollTop = editorCenterScrollRef.current?.scrollTop ?? null;
+
+    pendingLocalBodiesRef.current = [];
+    el.innerHTML = markdownToHtml(note.body, directory.people, note.id);
+    lastSyncedNoteIdRef.current = note.id;
+    lastEmittedMarkdownRef.current = note.body;
+    syncOrderedListMarkers(el);
+    syncEmptyAttr();
+
+    if (savedSel && savedSel.kind === 'doc') {
+      restoreDocSelection(el, savedSel, { scrollIntoView: false });
+    }
+    if (savedScrollTop !== null && editorCenterScrollRef.current) {
+      editorCenterScrollRef.current.scrollTop = savedScrollTop;
+    }
+  }, [note.id, note.body, rawMode, directory.people, pendingSelectionRestore, syncEmptyAttr]);
 
   const emitMarkdownFromDom = useCallback(
     (meta?: NoteEditMeta) => {
@@ -1213,6 +1273,10 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       syncEmptyAttr();
       const md = domToMarkdown(el);
       if (md !== lastEmittedMarkdownRef.current) {
+        pendingLocalBodiesRef.current.push(md);
+        if (pendingLocalBodiesRef.current.length > 64) {
+          pendingLocalBodiesRef.current.splice(0, pendingLocalBodiesRef.current.length - 64);
+        }
         lastEmittedMarkdownRef.current = md;
         patchNote({ body: md }, meta);
       }
@@ -1226,7 +1290,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
     if (!root) return;
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || !root.contains(sel.anchorNode)) {
-      setActiveToken(null);
+      setActiveToken((prev) => (prev === null ? prev : null));
       return;
     }
 
@@ -1261,7 +1325,15 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
         (sel.isCollapsed || findAncestorMark(sel.focusNode, root))
     );
 
-    setActiveFormat({ block: blockType, bold, italic, strike, highlight });
+    setActiveFormat((prev) =>
+      prev.block === blockType &&
+      prev.bold === bold &&
+      prev.italic === italic &&
+      prev.strike === strike &&
+      prev.highlight === highlight
+        ? prev
+        : { block: blockType, bold, italic, strike, highlight }
+    );
 
     // Check if cursor rests inside an inline @person, #label, or [[note]] token
     let node: Node | null = sel.anchorNode;
@@ -1298,11 +1370,11 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
         }
       }
     }
-    setActiveToken(null);
+    setActiveToken((prev) => (prev === null ? prev : null));
   }, []);
 
   // Restore logical caret/selection after Undo or Redo hydration
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (
       !pendingSelectionRestore ||
       pendingSelectionRestore.noteId !== note.id ||
@@ -1310,7 +1382,8 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
     ) {
       return;
     }
-    lastHandledRestoreNonceRef.current = pendingSelectionRestore.nonce;
+    const restoreNonce = pendingSelectionRestore.nonce;
+    lastHandledRestoreNonceRef.current = restoreNonce;
 
     const snap = pendingSelectionRestore.selection;
     if (snap?.kind === 'title' && titleInputRef.current) {
@@ -1356,11 +1429,13 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       setAutocomplete(null);
       setActiveToken(null);
       refreshSelectionToolbarState();
+      onConsumeSelectionRestore?.(restoreNonce);
     });
   }, [
     note.id,
     note.body,
     note.title,
+    onConsumeSelectionRestore,
     onSyncSelection,
     pendingSelectionRestore,
     rawMode,
@@ -1371,6 +1446,22 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
     const onSelectionChange = () => {
       if (!rawMode) {
         refreshSelectionToolbarState();
+        const ac = autocompleteRef.current;
+        if (ac && docRef.current) {
+          const sel = window.getSelection();
+          if (ac.textNode) {
+            if (
+              !sel ||
+              sel.rangeCount === 0 ||
+              !docRef.current.contains(sel.anchorNode) ||
+              sel.anchorNode !== ac.textNode
+            ) {
+              setAutocomplete(null);
+            }
+          } else if (ac.targetEl && !docRef.current.contains(ac.targetEl)) {
+            setAutocomplete(null);
+          }
+        }
         if (!isComposingRef.current && !pendingInputMetaRef.current && docRef.current) {
           const snap = captureDocSelection(docRef.current);
           if (snap) {
@@ -1393,13 +1484,13 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       if (inputType === 'historyUndo') {
         ev.preventDefault();
         pendingInputMetaRef.current = null;
-        onUndo?.();
+        onUndoRef.current?.();
         return;
       }
       if (inputType === 'historyRedo') {
         ev.preventDefault();
         pendingInputMetaRef.current = null;
-        onRedo?.();
+        onRedoRef.current?.();
         return;
       }
 
@@ -1482,7 +1573,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
 
     el.addEventListener('beforeinput', onNativeBeforeInput);
     return () => el.removeEventListener('beforeinput', onNativeBeforeInput);
-  }, [emitMarkdownFromDom, onRedo, onSyncSelection, onUndo, rawMode]);
+  }, [emitMarkdownFromDom, onSyncSelection, rawMode]);
 
   const handleScopeOrClientChange = (val: string) => {
     if (val === '__new_client__') {
@@ -1625,6 +1716,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       : parsed.body;
 
     lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+    pendingLocalBodiesRef.current = [];
     patchNote(
       {
         title: resolvedTitle,
@@ -1653,6 +1745,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       const current = noteRef.current;
       const nextBody = current.body.trim() ? `${current.body.trim()}\n\n${raw}` : raw;
       lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+      pendingLocalBodiesRef.current = [];
       patchNote({ body: nextBody }, { label: 'Import shared Markdown note', coalesceKey: null });
       onNotify?.('Imported Markdown into note');
     }
@@ -1666,6 +1759,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
     const nextBody = note.body.trim() ? `${note.body.trim()}\n\n${tpl.body}` : tpl.body;
     const nextTitle = !note.title.trim() && tpl.titlePrefix ? tpl.titlePrefix : note.title;
     lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+    pendingLocalBodiesRef.current = [];
     patchNote({ title: nextTitle, body: nextBody }, { label: `Insert ${tpl.label}`, coalesceKey: null });
     setShowInsertMenu(false);
   };
@@ -1675,6 +1769,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
     const updatedBody = linkUnlinkedPersonInText(currentBody, person, directory.people);
     if (updatedBody === currentBody) return;
     lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+    pendingLocalBodiesRef.current = [];
     patchNote({ body: updatedBody }, { label: `Link @${person.name}`, coalesceKey: null });
   };
 
@@ -1892,10 +1987,12 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
           const suffix = after.length > 0 && !after.startsWith('\n') ? '\n\n' : '\n';
           const updated = `${before}${prefix}${mdSnippet}${suffix}${after}`;
           lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+          pendingLocalBodiesRef.current = [];
           patchNote({ body: updated }, { label: 'Insert image', coalesceKey: null });
         } else {
           const updated = currentBody.trim() ? `${currentBody.trim()}\n\n${mdSnippet}\n` : `${mdSnippet}\n`;
           lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+          pendingLocalBodiesRef.current = [];
           patchNote({ body: updated }, { label: 'Insert image', coalesceKey: null });
         }
         return;
@@ -1941,10 +2038,12 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
           const sepAfter = after.length > 0 && !/^[\s\n]/.test(after) ? ' ' : '';
           const updated = `${before}${sepBefore}${mdSnippet}${sepAfter}${after}`;
           lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+          pendingLocalBodiesRef.current = [];
           patchNote({ body: updated }, { label: 'Attach file', coalesceKey: null });
         } else {
           const updated = currentBody.trim() ? `${currentBody.trim()}\n\n${mdSnippet}\n` : `${mdSnippet}\n`;
           lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+          pendingLocalBodiesRef.current = [];
           patchNote({ body: updated }, { label: 'Attach file', coalesceKey: null });
         }
         return;
@@ -2743,6 +2842,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       const updated =
         full.slice(0, autocomplete.tokenStart) + item.replacement + full.slice(autocomplete.cursorPos);
       lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+      pendingLocalBodiesRef.current = [];
       patchNote({ body: updated }, { label: tokenLabel, coalesceKey: null });
       setAutocomplete(null);
       return;
@@ -2854,6 +2954,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
       const updated =
         full.slice(0, autocomplete.tokenStart) + inserted + full.slice(autocomplete.cursorPos);
       lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+      pendingLocalBodiesRef.current = [];
       patchNote({ body: updated }, { label: 'Insert date', coalesceKey: null });
       setAutocomplete(null);
       return;
@@ -3175,7 +3276,20 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
             removeFollowingEmptyTextNodes(tokenEl);
             const nextSib = tokenEl.nextSibling;
             if (nextSib && nextSib.nodeType === Node.TEXT_NODE) {
-              nextSib.nodeValue = safeOverflow + (nextSib.nodeValue || '');
+              const nextText = nextSib as Text;
+              const caretInNextSib = sel.isCollapsed && sel.anchorNode === nextText;
+              const prevOffset = caretInNextSib ? sel.anchorOffset : 0;
+              nextText.nodeValue = safeOverflow + (nextText.nodeValue || '');
+              if (caretInNextSib) {
+                const r = document.createRange();
+                r.setStart(
+                  nextText,
+                  Math.min(nextText.length, prevOffset + safeOverflow.length)
+                );
+                r.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(r);
+              }
             } else {
               tokenEl.after(document.createTextNode(safeOverflow));
             }
@@ -3366,15 +3480,34 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
     }
 
     if (autocomplete?.kind === 'date') {
-      if (e.key === 'Escape') {
+      const isDateTriggerActive = autocomplete.textNode
+        ? Boolean(
+            sel &&
+              sel.isCollapsed &&
+              sel.anchorNode === autocomplete.textNode &&
+              sel.anchorOffset === autocomplete.cursorPos
+          )
+        : Boolean(autocomplete.targetEl && root?.contains(autocomplete.targetEl));
+
+      if (!isDateTriggerActive) {
+        setAutocomplete(null);
+      } else if (e.key === 'Escape') {
         e.preventDefault();
         setAutocomplete(null);
         return;
-      }
-      if ((e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey))) {
+      } else if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
         e.preventDefault();
         applyDateSelection(resolveDateQuery(autocomplete.query));
         return;
+      } else if (
+        autocomplete.targetEl &&
+        e.key !== 'Shift' &&
+        e.key !== 'Control' &&
+        e.key !== 'Alt' &&
+        e.key !== 'Meta'
+      ) {
+        // Navigating or typing away after clicking a .doc-due badge dismisses the date popover
+        setAutocomplete(null);
       }
     }
 
@@ -4514,7 +4647,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
             <div className="canvas-rail canvas-rail-left no-print">{leftRail}</div>
           )}
 
-          <div className="editor-center-scroll">
+          <div ref={editorCenterScrollRef} className="editor-center-scroll">
             {/* Continuous Word-Like Document Sheet */}
             <div
               className={`word-page-sheet ${isDragOverPage ? 'drag-over-image' : ''}`}
@@ -4842,6 +4975,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
                     onClick={(e) => {
                       e.stopPropagation();
                       lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+                      pendingLocalBodiesRef.current = [];
                       onUpdateNote(removeLabelFromNote(note, lbl), {
                         label: 'Remove label',
                         coalesceKey: null,
@@ -4994,6 +5128,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
                   const nextStart = selStart + 2;
                   const nextEnd = selEnd + 2 * rawLines.length;
                   lastEmittedMarkdownRef.current = nextVal;
+                  pendingLocalBodiesRef.current = [];
                   patchNote(
                     { body: nextVal },
                     {
@@ -5024,6 +5159,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
                   const nextStart = Math.max(lineStart, selStart - removedFirst);
                   const nextEnd = Math.max(nextStart, selEnd - removedTotal);
                   lastEmittedMarkdownRef.current = nextVal;
+                  pendingLocalBodiesRef.current = [];
                   patchNote(
                     { body: nextVal },
                     {
@@ -5047,6 +5183,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
               const nextVal = e.target.value;
               const delta = nextVal.length - prevLen;
               lastEmittedMarkdownRef.current = nextVal;
+              pendingLocalBodiesRef.current = [];
               let coalesceKey: string | null = null;
               let label = 'Edit Markdown';
               let wordBoundary = false;
@@ -5149,6 +5286,7 @@ export const HybridEditor: React.FC<HybridEditorProps> = ({
                     const orig = note.originalBeforeAi;
                     if (!orig) return;
                     lastEmittedMarkdownRef.current = '__FORCE_SYNC__';
+                    pendingLocalBodiesRef.current = [];
                     const restored: Note = {
                       ...note,
                       title: orig.title,

@@ -931,20 +931,45 @@ export async function syncWorkspaceWithFolder(
         const diskTime = new Date(diskNote.updatedAt).getTime() || 0;
         const memTime = new Date(existingMem.updatedAt).getTime() || 0;
         if (diskTime > memTime) {
-          byId.set(noteId, diskNote);
+          // If content is identical, avoid replacing the in-memory note (prevents unnecessary editor churn)
+          if (
+            diskNote.body === existingMem.body &&
+            diskNote.title === existingMem.title &&
+            diskNote.date === existingMem.date &&
+            diskNote.scope === existingMem.scope &&
+            diskNote.clientId === existingMem.clientId &&
+            diskNote.projectId === existingMem.projectId
+          ) {
+            byId.set(noteId, {
+              ...existingMem,
+              ...(!existingMem.aiSummary && diskNote.aiSummary
+                ? {
+                    aiSummary: diskNote.aiSummary,
+                    aiSummarySignature: diskNote.aiSummarySignature,
+                    aiSummaryProvider: diskNote.aiSummaryProvider,
+                    aiSummarySource: diskNote.aiSummarySource,
+                  }
+                : {}),
+              ...(!existingMem.originalBeforeAi && diskNote.originalBeforeAi
+                ? { originalBeforeAi: diskNote.originalBeforeAi }
+                : {}),
+            });
+          } else {
+            byId.set(noteId, diskNote);
+          }
         } else if (diskTime === memTime) {
           byId.set(noteId, {
-            ...diskNote,
-            ...(!diskNote.aiSummary && existingMem.aiSummary
+            ...existingMem,
+            ...(!existingMem.aiSummary && diskNote.aiSummary
               ? {
-                  aiSummary: existingMem.aiSummary,
-                  aiSummarySignature: existingMem.aiSummarySignature,
-                  aiSummaryProvider: existingMem.aiSummaryProvider,
-                  aiSummarySource: existingMem.aiSummarySource,
+                  aiSummary: diskNote.aiSummary,
+                  aiSummarySignature: diskNote.aiSummarySignature,
+                  aiSummaryProvider: diskNote.aiSummaryProvider,
+                  aiSummarySource: diskNote.aiSummarySource,
                 }
               : {}),
-            ...(!diskNote.originalBeforeAi && existingMem.originalBeforeAi
-              ? { originalBeforeAi: existingMem.originalBeforeAi }
+            ...(!existingMem.originalBeforeAi && diskNote.originalBeforeAi
+              ? { originalBeforeAi: diskNote.originalBeforeAi }
               : {}),
           });
         }

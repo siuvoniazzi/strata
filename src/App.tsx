@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   BarChart3,
   CheckSquare,
@@ -355,8 +355,40 @@ export function App() {
   const directoryRef = useRef<WorkspaceDirectory>(directory);
   const dirHandleRef = useRef<FsDirectoryHandle | null>(dirHandle);
   const dirPermissionRef = useRef<'granted' | 'prompt' | 'denied'>(dirPermission);
+  const lastLocalEditMsRef = useRef<number>(0);
+  const noteEditVersionRef = useRef<Map<string, number>>(new Map());
+  const isSyncingRef = useRef<boolean>(false);
 
-  useEffect(() => {
+  const markNoteLocallyEdited = useCallback((noteId: string) => {
+    lastLocalEditMsRef.current = Date.now();
+    noteEditVersionRef.current.set(noteId, (noteEditVersionRef.current.get(noteId) || 0) + 1);
+  }, []);
+
+  const mergeSyncedNotesWithLiveEdits = useCallback(
+    (
+      syncedNotes: Note[],
+      liveNotes: Note[],
+      versionSnapshot: Map<string, number>
+    ): { merged: Note[]; resyncNotes: Note[] } => {
+      const byId = new Map<string, Note>(syncedNotes.map((n) => [n.id, n]));
+      const resyncNotes: Note[] = [];
+      for (const live of liveNotes) {
+        const currentVersion = noteEditVersionRef.current.get(live.id) || 0;
+        const snapshotVersion = versionSnapshot.get(live.id) || 0;
+        if (currentVersion > snapshotVersion) {
+          byId.set(live.id, live);
+          resyncNotes.push(live);
+        }
+      }
+      const merged = Array.from(byId.values()).sort(
+        (a, b) => b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt)
+      );
+      return { merged, resyncNotes };
+    },
+    []
+  );
+
+  useLayoutEffect(() => {
     gdriveConfigRef.current = gdriveConfig;
     tombstonesRef.current = tombstones;
     notesRef.current = notes;
@@ -371,6 +403,67 @@ export function App() {
     Map<string, { note: Note; originalPath?: string; customDir?: WorkspaceDirectory }>
   >(new Map());
   const noteWriteTimerRef = useRef<number | null>(null);
+
+  const flushPendingNoteWrites = useCallback(async () => {
+    if (noteWriteTimerRef.current !== null) {
+      window.clearTimeout(noteWriteTimerRef.current);
+      noteWriteTimerRef.current = null;
+    }
+    const handle = dirHandleRef.current;
+    if (!handle || dirPermissionRef.current !== 'granted') {
+      pendingNoteWritesRef.current.clear();
+      return;
+    }
+    const entries = Array.from(pendingNoteWritesRef.current.values());
+    pendingNoteWritesRef.current.clear();
+    if (entries.length === 0) return;
+
+    await enqueueStorageTask(async () => {
+      try {
+        for (const item of entries) {
+          const nextPath = await writeNoteToFolder(
+            handle,
+            item.note,
+            item.customDir || directoryRef.current,
+            item.originalPath
+          );
+          if (nextPath !== item.note.filePath) {
+            setNotes((prev) =>
+              prev.map((n) => (n.id === item.note.id ? { ...n, filePath: nextPath } : n))
+            );
+          }
+        }
+        setLastSyncedAt(new Date().toISOString());
+        lastSyncTimestampMsRef.current = Date.now();
+      } catch {
+        setSyncStatus('Sync warning — check folder access');
+      }
+    });
+  }, []);
+
+  const syncSingleNoteToDisk = useCallback(
+    (updatedNote: Note, previousPath?: string, customDir?: WorkspaceDirectory) => {
+      if (!dirHandleRef.current || dirPermissionRef.current !== 'granted') return;
+
+      const existingPending = pendingNoteWritesRef.current.get(updatedNote.id);
+      pendingNoteWritesRef.current.set(updatedNote.id, {
+        note: updatedNote,
+        // Preserve the earliest path before typing began so we delete the old file once
+        originalPath: existingPending ? existingPending.originalPath : previousPath,
+        customDir: customDir || existingPending?.customDir,
+      });
+
+      if (noteWriteTimerRef.current !== null) {
+        window.clearTimeout(noteWriteTimerRef.current);
+      }
+
+      const delayMs = dirHandleRef.current.providerKind === 'gdrive' ? 850 : 500;
+      noteWriteTimerRef.current = window.setTimeout(() => {
+        void flushPendingNoteWrites();
+      }, delayMs);
+    },
+    [flushPendingNoteWrites]
+  );
 
   const fileImportRef = useRef<HTMLInputElement | null>(null);
 
@@ -459,6 +552,7 @@ export function App() {
   // Hydrate workspace from IndexedDB + run initial multi-device sync before any local overwrites
   useEffect(() => {
     let mounted = true;
+    const startupVersionSnapshot = new Map(noteEditVersionRef.current);
     (async () => {
       try {
         const urlParams = consumeUrlGoogleDriveParams();
@@ -529,6 +623,7 @@ export function App() {
         // Priority 1: Direct Google Drive Cloud Sync if enabled & token valid
         if (activeGdrive.enabled && isGoogleDriveTokenValid(activeGdrive)) {
           try {
+            isSyncingRef.current = true;
             setIsSyncing(true);
             setSyncStatus(`Syncing Google Drive (${activeGdrive.folderName || 'Strata'})…`);
             const resolved = await resolveOrCreateDriveWorkspaceFolder(
@@ -565,19 +660,32 @@ export function App() {
               savedTombstones
             );
             if (mounted) {
-              setNotes(synced.notes);
+              const { resyncNotes } = mergeSyncedNotesWithLiveEdits(
+                synced.notes,
+                notesRef.current,
+                startupVersionSnapshot
+              );
+              setNotes((prev) =>
+                mergeSyncedNotesWithLiveEdits(synced.notes, prev, startupVersionSnapshot).merged
+              );
               setDirectory(synced.directory);
               setTombstones(synced.tombstones);
               tombstonesRef.current = synced.tombstones;
               setLastSyncedAt(new Date().toISOString());
               lastSyncTimestampMsRef.current = Date.now();
               setSyncStatus(`Google Drive: ${resolved.name}`);
+              for (const n of resyncNotes) {
+                if (!pendingNoteWritesRef.current.has(n.id)) {
+                  syncSingleNoteToDisk(n, n.filePath);
+                }
+              }
             }
           } catch {
             if (mounted) {
               setSyncStatus(`Reconnect Drive: ${activeGdrive.folderName || 'Strata'}`);
             }
           } finally {
+            isSyncingRef.current = false;
             if (mounted) {
               setIsSyncing(false);
               initialSyncDoneRef.current = true;
@@ -595,6 +703,7 @@ export function App() {
 
           if (persistedHandle.permission === 'granted') {
             try {
+              isSyncingRef.current = true;
               setIsSyncing(true);
               setSyncStatus(`Syncing ${persistedHandle.handle.name}…`);
               const synced = await syncWorkspaceWithFolder(
@@ -604,21 +713,34 @@ export function App() {
                 savedTombstones
               );
               if (mounted) {
+                const { resyncNotes } = mergeSyncedNotesWithLiveEdits(
+                  synced.notes,
+                  notesRef.current,
+                  startupVersionSnapshot
+                );
                 setDirHandle(synced.effectiveRoot);
                 dirHandleRef.current = synced.effectiveRoot;
-                setNotes(synced.notes);
+                setNotes((prev) =>
+                  mergeSyncedNotesWithLiveEdits(synced.notes, prev, startupVersionSnapshot).merged
+                );
                 setDirectory(synced.directory);
                 setTombstones(synced.tombstones);
                 tombstonesRef.current = synced.tombstones;
                 setLastSyncedAt(new Date().toISOString());
                 lastSyncTimestampMsRef.current = Date.now();
                 setSyncStatus(`Synced: ${synced.effectiveRoot.name}`);
+                for (const n of resyncNotes) {
+                  if (!pendingNoteWritesRef.current.has(n.id)) {
+                    syncSingleNoteToDisk(n, n.filePath);
+                  }
+                }
               }
             } catch {
               if (mounted) {
                 setSyncStatus(`Sync warning: ${persistedHandle.handle.name}`);
               }
             } finally {
+              isSyncingRef.current = false;
               if (mounted) {
                 setIsSyncing(false);
                 initialSyncDoneRef.current = true;
@@ -638,7 +760,7 @@ export function App() {
     return () => {
       mounted = false;
     };
-  }, [seed]);
+  }, [seed, mergeSyncedNotesWithLiveEdits, syncSingleNoteToDisk]);
 
   // Persist notes & directory to IndexedDB on change
   useEffect(() => {
@@ -685,67 +807,6 @@ export function App() {
       }, 7000);
     },
     []
-  );
-
-  const flushPendingNoteWrites = useCallback(async () => {
-    if (noteWriteTimerRef.current !== null) {
-      window.clearTimeout(noteWriteTimerRef.current);
-      noteWriteTimerRef.current = null;
-    }
-    const handle = dirHandleRef.current;
-    if (!handle || dirPermissionRef.current !== 'granted') {
-      pendingNoteWritesRef.current.clear();
-      return;
-    }
-    const entries = Array.from(pendingNoteWritesRef.current.values());
-    pendingNoteWritesRef.current.clear();
-    if (entries.length === 0) return;
-
-    await enqueueStorageTask(async () => {
-      try {
-        for (const item of entries) {
-          const nextPath = await writeNoteToFolder(
-            handle,
-            item.note,
-            item.customDir || directoryRef.current,
-            item.originalPath
-          );
-          if (nextPath !== item.note.filePath) {
-            setNotes((prev) =>
-              prev.map((n) => (n.id === item.note.id ? { ...n, filePath: nextPath } : n))
-            );
-          }
-        }
-        setLastSyncedAt(new Date().toISOString());
-        lastSyncTimestampMsRef.current = Date.now();
-      } catch {
-        setSyncStatus('Sync warning — check folder access');
-      }
-    });
-  }, []);
-
-  const syncSingleNoteToDisk = useCallback(
-    (updatedNote: Note, previousPath?: string, customDir?: WorkspaceDirectory) => {
-      if (!dirHandleRef.current || dirPermissionRef.current !== 'granted') return;
-
-      const existingPending = pendingNoteWritesRef.current.get(updatedNote.id);
-      pendingNoteWritesRef.current.set(updatedNote.id, {
-        note: updatedNote,
-        // Preserve the earliest path before typing began so we delete the old file once
-        originalPath: existingPending ? existingPending.originalPath : previousPath,
-        customDir: customDir || existingPending?.customDir,
-      });
-
-      if (noteWriteTimerRef.current !== null) {
-        window.clearTimeout(noteWriteTimerRef.current);
-      }
-
-      const delayMs = dirHandleRef.current.providerKind === 'gdrive' ? 850 : 500;
-      noteWriteTimerRef.current = window.setTimeout(() => {
-        void flushPendingNoteWrites();
-      }, delayMs);
-    },
-    [flushPendingNoteWrites]
   );
 
   const syncWorkspaceDiffToDisk = useCallback(
@@ -855,6 +916,10 @@ export function App() {
     [activeNote.id, historyStore]
   );
 
+  const handleConsumeSelectionRestore = useCallback((nonce: number) => {
+    setPendingSelectionRestore((prev) => (prev && prev.nonce === nonce ? null : prev));
+  }, []);
+
   const applyRestoredNoteState = useCallback(
     (
       targetNote: Note,
@@ -862,6 +927,7 @@ export function App() {
       selection: EditorSelectionSnapshot,
       previousFilePath?: string
     ) => {
+      markNoteLocallyEdited(targetNote.id);
       if (targetWasDraft) {
         setNotes((prev) => prev.filter((n) => n.id !== targetNote.id));
         draftBaselineRef.current = targetNote;
@@ -875,7 +941,7 @@ export function App() {
           draftBaselineRef.current = null;
           setDraftNote(null);
         }
-        const computedPath = computeNoteFilePath(targetNote, directory);
+        const computedPath = computeNoteFilePath(targetNote, directoryRef.current);
         const withPath = {
           ...targetNote,
           filePath: computedPath,
@@ -896,7 +962,7 @@ export function App() {
         nonce: ++restoreNonceRef.current,
       });
     },
-    [dirHandle, dirPermission, directory, syncSingleNoteToDisk]
+    [dirHandle, dirPermission, markNoteLocallyEdited, syncSingleNoteToDisk]
   );
 
   const handleUndoNote = useCallback((): boolean => {
@@ -942,6 +1008,7 @@ export function App() {
       draftBaselineRef.current = null;
       setDraftNote(null);
     }
+    setPendingSelectionRestore(null);
     setOverlayStack([]);
     setActiveNoteId(id);
     setMainView('notes');
@@ -965,6 +1032,7 @@ export function App() {
   }, []);
 
   const switchPrimaryView = useCallback((view: ActiveMainView) => {
+    setPendingSelectionRestore(null);
     setOverlayStack([]);
     setMainView(view);
     if (typeof window !== 'undefined' && window.innerWidth <= 860) {
@@ -975,6 +1043,7 @@ export function App() {
 
   const openNewNoteInEditor = useCallback(
     (id: string) => {
+      setPendingSelectionRestore(null);
       setOverlayStack([]);
       setActiveNoteId(id);
       setMainView('notes');
@@ -1382,13 +1451,18 @@ export function App() {
 
   const commitNoteToStateAndDisk = useCallback(
     (updated: Note) => {
+      markNoteLocallyEdited(updated.id);
       if (draftBaselineRef.current?.id === updated.id) {
         draftBaselineRef.current = null;
         setDraftNote(null);
       }
-      const prevNote = notes.find((n) => n.id === updated.id);
-      const computedPath = computeNoteFilePath(updated, directory);
+      const currentNotes = notesRef.current;
+      const prevNote = currentNotes.find((n) => n.id === updated.id);
+      const computedPath = computeNoteFilePath(updated, directoryRef.current);
       const withPath = { ...updated, filePath: computedPath };
+      notesRef.current = currentNotes.some((n) => n.id === updated.id)
+        ? currentNotes.map((n) => (n.id === updated.id ? withPath : n))
+        : [withPath, ...currentNotes];
       setNotes((prev) =>
         prev.some((n) => n.id === updated.id)
           ? prev.map((n) => (n.id === updated.id ? withPath : n))
@@ -1396,7 +1470,7 @@ export function App() {
       );
       syncSingleNoteToDisk(withPath, prevNote?.filePath);
     },
-    [notes, directory, syncSingleNoteToDisk]
+    [markNoteLocallyEdited, syncSingleNoteToDisk]
   );
 
   const handleRefreshDailyBriefing = useCallback(
@@ -1609,15 +1683,23 @@ export function App() {
         draftBaselineRef.current = null;
         setDraftNote(null);
       } else {
-        prevNote = notes.find((n) => n.id === updated.id);
+        prevNote = notesRef.current.find((n) => n.id === updated.id);
       }
 
-      const computedPath = computeNoteFilePath(updated, directory);
+      markNoteLocallyEdited(updated.id);
+      setPendingSelectionRestore((prev) => (prev && prev.noteId === updated.id ? null : prev));
+
+      const currentNotes = notesRef.current;
+      const computedPath = computeNoteFilePath(updated, directoryRef.current);
       const withPath = { ...updated, filePath: computedPath };
 
       if (prevNote) {
         historyStore.recordNoteChange(prevNote, prevWasDraft, withPath, meta);
       }
+
+      notesRef.current = currentNotes.some((n) => n.id === updated.id)
+        ? currentNotes.map((n) => (n.id === updated.id ? withPath : n))
+        : [withPath, ...currentNotes];
 
       setNotes((prev) =>
         prev.some((n) => n.id === updated.id)
@@ -1626,7 +1708,7 @@ export function App() {
       );
       syncSingleNoteToDisk(withPath, prevNote?.filePath);
     },
-    [notes, directory, historyStore, syncSingleNoteToDisk]
+    [historyStore, markNoteLocallyEdited, syncSingleNoteToDisk]
   );
 
   const handleSaveNoteSummaries = useCallback(
@@ -2320,18 +2402,20 @@ export function App() {
   const runFullWorkspaceSync = useCallback(
     async (targetHandle?: FsDirectoryHandle, options?: { silent?: boolean }) => {
       const handle = targetHandle || dirHandleRef.current;
-      if (!handle) return;
+      if (!handle || isSyncingRef.current) return;
 
-      await flushPendingNoteWrites();
+      isSyncingRef.current = true;
       const isGdrive = handle.providerKind === 'gdrive';
 
       try {
+        await flushPendingNoteWrites();
         setIsSyncing(true);
         if (!options?.silent) {
           setSyncStatus(
             isGdrive ? `Syncing Google Drive (${handle.name})…` : `Syncing ${handle.name}…`
           );
         }
+        const versionSnapshot = new Map(noteEditVersionRef.current);
         const synced = await syncWorkspaceWithFolder(
           handle,
           notesRef.current,
@@ -2342,20 +2426,37 @@ export function App() {
           setDirHandle(synced.effectiveRoot);
           dirHandleRef.current = synced.effectiveRoot;
         }
-        setNotes(synced.notes);
+        const { merged, resyncNotes } = mergeSyncedNotesWithLiveEdits(
+          synced.notes,
+          notesRef.current,
+          versionSnapshot
+        );
+        setNotes((prev) =>
+          mergeSyncedNotesWithLiveEdits(synced.notes, prev, versionSnapshot).merged
+        );
         setDirectory(synced.directory);
         setTombstones(synced.tombstones);
         tombstonesRef.current = synced.tombstones;
         setLastSyncedAt(new Date().toISOString());
         lastSyncTimestampMsRef.current = Date.now();
 
+        for (const n of resyncNotes) {
+          if (!pendingNoteWritesRef.current.has(n.id)) {
+            syncSingleNoteToDisk(n, n.filePath);
+          }
+        }
+
+        const editedActiveInFlight =
+          (noteEditVersionRef.current.get(activeNoteId) || 0) >
+          (versionSnapshot.get(activeNoteId) || 0);
         const isEditingDraft = draftBaselineRef.current?.id === activeNoteId;
         if (
           !isEditingDraft &&
-          synced.notes.length > 0 &&
-          !synced.notes.some((n) => n.id === activeNoteId)
+          !editedActiveInFlight &&
+          merged.length > 0 &&
+          !merged.some((n) => n.id === activeNoteId)
         ) {
-          setActiveNoteId(synced.notes[0].id);
+          setActiveNoteId(merged[0].id);
         }
 
         setSyncStatus(
@@ -2366,16 +2467,19 @@ export function App() {
           isGdrive ? `Reconnect Drive: ${handle.name}` : 'Sync warning — check folder access'
         );
       } finally {
+        isSyncingRef.current = false;
         setIsSyncing(false);
       }
     },
-    [activeNoteId, flushPendingNoteWrites]
+    [activeNoteId, flushPendingNoteWrites, mergeSyncedNotesWithLiveEdits, syncSingleNoteToDisk]
   );
 
   // Auto-sync when returning to the browser tab / unlocking phone or periodically while open
   useEffect(() => {
     const checkAutoSync = () => {
       if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (isSyncingRef.current || pendingNoteWritesRef.current.size > 0) return;
+      if (Date.now() - lastLocalEditMsRef.current < 3000) return;
       const handle = dirHandleRef.current;
       if (!handle || dirPermissionRef.current !== 'granted') return;
       if (handle.providerKind === 'gdrive' && !isGoogleDriveTokenValid(gdriveConfigRef.current)) {
@@ -3842,6 +3946,7 @@ export function App() {
               onRedo={handleRedoNote}
               pendingSelectionRestore={pendingSelectionRestore}
               onSyncSelection={handleSyncNoteSelection}
+              onConsumeSelectionRestore={handleConsumeSelectionRestore}
             />
           </div>
         )}
